@@ -1,0 +1,25 @@
+{
+    "files.exclude": {
+        "**/export": true,
+        "**/Export": true,
+        "**/node_modules": true,
+        "**/bin": true,
+        "panel/": true
+    },
+    "search.exclude": {
+        "**/node_modules": true,
+        "**/bower_components": true,
+        "**/*.code-search": true,
+        "**/Export": true
+    },
+    "[haxe]": {
+        "editor.formatOnSave": true,
+        "files.eol": "\n",
+        "files.insertFinalNewline": true
+    },
+    "editor.codeLens": false,
+    "editor.insertSpaces": false,
+    "editor.trimAutoWhitespace": true,
+    "files.trimTrailingWhitespace": true,
+    "haxe.enableServerView": true,
+}

@@ -1,0 +1,4 @@
+-cp src
+-main TestExport
+-hl bin/main.hl
+# -neko bin/main.n

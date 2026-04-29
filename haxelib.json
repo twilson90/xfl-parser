@@ -1,0 +1,9 @@
+{
+	"name": "xfl-parser",
+	"license": "MIT",
+	"tags": [],
+	"description": "XFL Parser Lib",
+	"version": "0.1.0",
+	"contributors": [],
+	"classPath": "src"
+}

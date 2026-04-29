@@ -1,0 +1,9 @@
+{
+    "configurations": [
+        {
+            "name": "Lime",
+            "request": "launch",
+            "type": "lime",
+        }
+    ]
+}
