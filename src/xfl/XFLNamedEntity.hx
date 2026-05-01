@@ -1,0 +1,3 @@
+typedef XFLNamedEntity = {
+	name:String
+};

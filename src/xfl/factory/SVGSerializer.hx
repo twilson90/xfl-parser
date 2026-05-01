@@ -10,7 +10,6 @@ import xfl.TextMetrics;
 using StringTools;
 
 class SVGSerializer {
-	public var svg:Xml;
 	public var defs:Xml;
 	public var includeLibrary:Bool;
 	public var useReferences:Bool;
@@ -21,7 +20,9 @@ class SVGSerializer {
 	public var patterns:Map<String, Xml>;
 	public var colorMatrices:Map<String, Xml>;
 
-	public function new(doc:XFLDocument, ?settings:SVGSerializerSettings) {
+	public function new() {}
+
+	public function serialize(doc:XFLDocument, ?settings:SVGSerializerSettings) {
 		if (settings == null)
 			settings = {};
 		this.includeLibrary = settings.includeLibrary != null ? settings.includeLibrary : true;
@@ -29,7 +30,7 @@ class SVGSerializer {
 		this.inlineBitmaps = settings.inlineBitmaps != null ? settings.inlineBitmaps : false;
 		this.basePath = settings.basePath != null ? settings.basePath : "./export";
 
-		svg = Xml.createElement("svg");
+		var svg = Xml.createElement("svg");
 		svg.set("xmlns", "http://www.w3.org/2000/svg");
 		svg.set("viewBox", "0 0 " + doc.width + " " + doc.height);
 
@@ -59,6 +60,8 @@ class SVGSerializer {
 				}
 			}
 		}
+
+		return haxe.xml.Printer.print(svg, true);
 	}
 
 	private function _symbolToSVG(symbol:XFLSymbol):Xml {
@@ -507,10 +510,6 @@ class SVGSerializer {
 			defs.addChild(pattern);
 		}
 		return patterns.get(fill.hash);
-	}
-
-	public function toString():String {
-		return haxe.xml.Printer.print(svg, true);
 	}
 }
 

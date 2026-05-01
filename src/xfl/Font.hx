@@ -56,19 +56,20 @@ class Font {
 		input.bigEndian = true; // TTF is big-endian
 
 		var tag = readTag(input);
+		var ttcf = false;
+		var baseOffset = 0;
 		if (tag == "ttcf") {
+			ttcf = true;
 			var majorVersion = input.readUInt16();
 			var minorVersion = input.readUInt16();
 			var numFonts = input.readInt32();
 			if (numFonts == 0)
 				return;
-			var firstFontOffset = input.readInt32();
-			bytes = bytes.sub(firstFontOffset, bytes.length - firstFontOffset);
-			input = new BytesInput(bytes);
+			baseOffset = input.readInt32(); // first font
 		}
 
 		// ---- Offset Table ----
-		input.position = 0;
+		input.position = baseOffset;
 		var sfntVersion = input.readInt32(); // 0x00010000 or 'OTTO'
 		var numTables = input.readUInt16();
 		var searchRange = input.readUInt16();
@@ -172,26 +173,23 @@ class Font {
 	}
 
 	static function decodeNameBytes(bytes:Bytes, platformID:Int, encodingID:Int):String {
-		if (platformID == 3) {
-			var str = "";
-			for (i in 0...Std.int(bytes.length / 2)) {
-				var high = bytes.get(i * 2);
-				var low = bytes.get(i * 2 + 1);
-				str += String.fromCharCode((high << 8) | low);
-			}
-			return str;
-		} else {
-			return bytes.toString();
+		var str = "";
+		for (i in 0...Std.int(bytes.length / 2)) {
+			var high = bytes.get(i * 2);
+			var low = bytes.get(i * 2 + 1);
+			str += String.fromCharCode((high << 8) | low);
 		}
+		return str;
 	}
 
 	function parseName(bytes:Bytes) {
 		var info = _tableOffsets.get("name");
-		var input = new BytesInput(bytes, info.offset, info.length);
-
-		var format = input.readUInt16();
+		var input = new BytesInput(bytes);
+		input.bigEndian = true;
+		input.position = info.offset;
+		var format = input.readUInt16(); // should be 0
 		var count = input.readUInt16();
-		var stringOffset = input.readUInt16();
+		var stringOffset = input.readUInt16(); // offset from start of name table to strings
 
 		for (i in 0...count) {
 			var platformID = input.readUInt16();
@@ -203,7 +201,16 @@ class Font {
 
 			var oldPos = input.position;
 			input.position = info.offset + stringOffset + offset;
-			var nameString = decodeNameBytes(input.read(length), platformID, encodingID);
+			var nameBytes = input.read(length);
+			var nameString:String = "";
+			switch (platformID) {
+				case 0, 3:
+					nameString = decodeUTF16BE(nameBytes);
+				case 1:
+					nameString = decodeMacRoman(nameBytes);
+				default:
+					nameString = "";
+			}
 			input.position = oldPos;
 
 			switch (nameID) {
@@ -217,6 +224,50 @@ class Font {
 					postScriptName = nameString;
 			}
 		}
+	}
+
+	public static function decodeMacRoman(bytes:Bytes):String {
+		var s = new StringBuf();
+		for (i in 0...bytes.length) {
+			s.addChar(bytes.get(i));
+		}
+		return s.toString();
+	}
+
+	public static function decodeUTF16BE(bytes:Bytes):String {
+		var len = bytes.length;
+		if ((len & 1) != 0)
+			throw "Invalid UTF-16BE byte length";
+
+		var out = new StringBuf();
+		var i = 0;
+
+		while (i < len) {
+			var hi = bytes.get(i++);
+			var lo = bytes.get(i++);
+			var code = (hi << 8) | lo;
+
+			// Handle surrogate pairs
+			if (code >= 0xD800 && code <= 0xDBFF) {
+				if (i + 1 >= len)
+					throw "Truncated surrogate pair";
+
+				var hi2 = bytes.get(i++);
+				var lo2 = bytes.get(i++);
+				var low = (hi2 << 8) | lo2;
+
+				if (low < 0xDC00 || low > 0xDFFF) {
+					throw "Invalid UTF-16 surrogate pair";
+				}
+
+				var full = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+				out.addChar(full);
+			} else {
+				out.addChar(code);
+			}
+		}
+
+		return out.toString();
 	}
 }
 

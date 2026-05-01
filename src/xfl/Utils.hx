@@ -49,11 +49,15 @@ class Utils {
 
 	public static function merge<T1, T2>(a:T1, b:T2):Dynamic {
 		var result:Dynamic = {};
-		for (f in Reflect.fields(a)) {
-			Reflect.setField(result, f, Reflect.field(a, f));
+		if (a != null) {
+			for (f in Reflect.fields(a)) {
+				Reflect.setField(result, f, Reflect.field(a, f));
+			}
 		}
-		for (f in Reflect.fields(b)) {
-			Reflect.setField(result, f, Reflect.field(b, f));
+		if (b != null) {
+			for (f in Reflect.fields(b)) {
+				Reflect.setField(result, f, Reflect.field(b, f));
+			}
 		}
 		return result;
 	}

@@ -7,11 +7,7 @@ class TestExport {
 		var args = Sys.args();
 		var xflPath = args[0];
 		var document = new XFLDocument(xflPath);
-		document.parse();
-		// document.recover(true);
-		document.export({
-			svg: {basePath: "./export"},
-			json: true,
-		});
+		// document.recoverMedia(true);
+		document.exportJSON("./export");
 	}
 }

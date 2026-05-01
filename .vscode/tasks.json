@@ -1,0 +1,16 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "build hxml",
+			"type": "shell",
+			"command": "haxe",
+			"args": ["build.hxml"],
+			"group": {
+				"kind": "build",
+				"isDefault": true
+			},
+			"problemMatcher": "$haxe"
+		}
+	]
+}

@@ -13,38 +13,34 @@ import Lambda;
 
 using StringTools;
 
-class XFLDocument extends XFLEntity {
-	private var domEl:Xml;
+typedef XFLNamedEntity = {
+	name:String
+};
 
+class XFLCollection<T:XFLNamedEntity> extends OrderedStringMap<T> {
+	public function new() {
+		super();
+	}
+
+	override public function toJSON() {
+		return this.toArray();
+	}
+}
+
+class XFLImporter {
+	public var document:XFLDocument;
 	public var dir:String;
+	public var libraryDir:String;
+	public var binDir:String;
 	public var domDocumentPath:String;
 	public var publishSettingsPath:String;
 	public var excludeHiddenLayers:Bool;
 
-	public var libraryDir:String;
-	public var binDir:String;
-	public var media:StringMap<XFLMedia>;
-	public var symbols:StringMap<XFLSymbol>;
-	public var bitmaps:StringMap<XFLBitmap>;
-	public var fonts:StringMap<XFLFont>;
-	public var sounds:StringMap<XFLSound>;
-
-	public var width:Int;
-	public var height:Int;
-	public var frameRate:Int;
-	public var timelines:Array<XFLTimeline>;
-
-	private var timelineMap:StringMap<XFLTimeline>;
-
-	public var timeline(get, never):XFLTimeline;
-
-	public function new(path:String) {
+	public function new(path) {
 		dir = Path.directory(path);
-		domDocumentPath = Path.join([Path.directory(path), "DOMDocument.xml"]);
-		libraryDir = Path.join([Path.directory(path), "LIBRARY"]);
-		binDir = Path.join([Path.directory(path), "bin"]);
-
-		publishSettingsPath = Path.join([Path.directory(path), "PublishSettings.xml"]);
+		domDocumentPath = Path.join([dir, "DOMDocument.xml"]);
+		libraryDir = Path.join([dir, "LIBRARY"]);
+		publishSettingsPath = Path.join([dir, "PublishSettings.xml"]);
 
 		var publishSettingsContent = File.getContent(publishSettingsPath);
 		var publishSettingsEl = Xml.parse(publishSettingsContent);
@@ -56,90 +52,53 @@ class XFLDocument extends XFLEntity {
 				break;
 			}
 		}
-
 		var content = File.getContent(domDocumentPath);
-		domEl = Xml.parse(content);
-		var el = new Access(domEl.firstElement());
+		var domEl = new Access(Xml.parse(content).firstElement());
 
-		super(null, el);
+		document = new XFLDocument();
+		document.width = Std.parseInt(domEl.att.width);
+		document.height = Std.parseInt(domEl.att.height);
+		document.frameRate = Std.parseInt(domEl.att.frameRate);
 
-		timelines = [];
-		timelineMap = new StringMap<XFLTimeline>();
-		media = new StringMap<XFLMedia>();
-		symbols = new StringMap<XFLSymbol>();
-		bitmaps = new StringMap<XFLBitmap>();
-		fonts = new StringMap<XFLFont>();
-		sounds = new StringMap<XFLSound>();
-	}
-
-	public function parse() {
-		width = Std.parseInt(_el.att.width);
-		height = Std.parseInt(_el.att.height);
-		frameRate = Std.parseInt(_el.att.frameRate);
-
-		if (_el.hasNode.media) {
-			for (mediaEl in _el.node.media.elements) {
-				switch (mediaEl.name) {
-					case "DOMBitmapItem":
-						var bitmap = new XFLBitmap(this, mediaEl);
-						bitmaps.set(bitmap.name, bitmap);
-						media.set(bitmap.name, bitmap);
-					case "DOMSoundItem":
-						var sound = new XFLSound(this, mediaEl);
-						sounds.set(sound.name, sound);
-						media.set(sound.name, sound);
-				}
+		if (domEl.hasNode.media) {
+			for (mediaEl in domEl.node.media.elements) {
+				var media = parseMedia(mediaEl);
+				document.media.add(media);
 			}
 		}
 
-		if (_el.hasNode.fonts) {
-			for (font in _el.node.fonts.elements) {
-				switch (font.name) {
-					case "DOMFont":
-						var font = new XFLFont(this, font);
-						fonts.set(font.name, font);
-				}
+		if (domEl.hasNode.fonts) {
+			for (font in domEl.node.fonts.elements) {
+				document.fonts.add(parseFont(font));
 			}
 		}
 
-		if (_el.hasNode.timelines) {
-			for (timeline in _el.node.timelines.elements) {
-				var timeline = new XFLTimeline(this, timeline);
-				timelines.push(timeline);
-				timelineMap.set(timeline.name, timeline);
+		if (domEl.hasNode.timelines) {
+			for (timeline in domEl.node.timelines.elements) {
+				document.timelines.add(parseTimeline(timeline));
 			}
 		}
 
-		if (_el.hasNode.symbols) {
-			for (symbol in _el.node.symbols.elements) {
-				var symbol = new XFLSymbol(this, symbol);
-				symbols.set(symbol.name, symbol);
+		if (domEl.hasNode.symbols) {
+			for (symbol in domEl.node.symbols.elements) {
+				document.symbols.add(parseSymbol(symbol));
 			}
 		}
 	}
 
-	public function export(settings:ExportSettings) {
-		var exportDir = settings.outputDir != null ? settings.outputDir : "./export";
-		FileSystem.createDirectory(exportDir);
-
-		if (settings.json) {
-			var json = new JSONSerializer(this);
-			File.saveContent(Path.join([exportDir, "document.json"]), json.toString());
-		}
-		if (settings.svg != null) {
-			var svg = new SVGSerializer(this, settings.svg);
-			File.saveContent(Path.join([exportDir, "document.svg"]), svg.toString());
-		}
+	function exists(href:String):Bool {
+		return FileSystem.exists(Path.join([dir, href]));
 	}
 
-	public function recover(saveDocument:Bool) {
-		var recoverDir = Path.join([document.libraryDir, "recover"]);
+	public function recoverMedia(saveDocument:Bool) {
+		var recoverDir = Path.join([libraryDir, "recoverMedia"]);
 		FileSystem.createDirectory(recoverDir);
 		var changed = false;
-		for (media in this.media) {
-			var externalFileExists = FileSystem.exists(media.externalFilePath);
+
+		for (media in document.media) {
+			var externalFileExists = exists(media.externalFileHref);
 			if (!externalFileExists) {
-				var binDataExists = FileSystem.exists(media.binDataPath);
+				var binDataExists = exists(Path.join(["bin", media.binDataHref]));
 				if (!binDataExists) {
 					trace('${media.name}: External file not found.');
 					continue;
@@ -180,23 +139,434 @@ class XFLDocument extends XFLEntity {
 					trace('${media.name} recovered to ${recoverFilePath}');
 				}
 
-				media._el.att.sourceExternalFilepath = "./" + Utils.relativePath(document.dir, recoverFilePath);
+				var mediaEl:Access = cast media._src;
+				mediaEl.att.sourceExternalFilepath = "./" + Utils.relativePath(dir, recoverFilePath);
 				changed = true;
 			}
 		}
 
 		if (saveDocument && changed) {
 			File.copy(domDocumentPath, domDocumentPath + "_" + Std.string(Date.now().getTime()) + ".bak");
-			File.saveContent(domDocumentPath, domEl.toString());
+			File.saveContent(domDocumentPath, cast(_src, Access).x.toString());
 		}
 	}
 
-	public function get_timeline():XFLTimeline {
-		return timelines[0];
+	public function new() {}
+
+	function parseMedia(el:Access):XFLMedia {
+		var media:XFLMedia;
+		switch (mediaEl.name) {
+			case "DOMSoundItem":
+				media = parseSound(mediaEl);
+			case "DOMBitmapItem":
+				media = parseBitmap(mediaEl);
+			default:
+		}
+		media.name = el.att.name;
+		media.href = el.att.name;
+		media.externalFileHref = el.att.sourceExternalFilepath;
+		media.externalFileSize = el.has.externalFileSize ? Std.parseInt(el.att.externalFileSize) : 0;
+		media.dateModified = Std.parseInt(el.att.sourceLastImported);
+
+		if (el.has.soundDataHRef) {
+			media.binDataHref = el.att.soundDataHRef;
+		} else if (el.has.bitmapDataHRef) {
+			media.binDataHref = el.att.bitmapDataHRef;
+		}
+	}
+
+	function parseSound(el:Access):XFLSound {
+		var sound = new XFLSound();
+		var format = el.att.format;
+		var split = format.toLowerCase().split(" ");
+		sound.sampleCount = Std.parseInt(el.att.sampleCount);
+		sound.sampleRate = Std.parseInt(split[0]) * 1000;
+		sound.bitsPerSample = Std.parseInt(split[1]);
+		sound.channelCount = split[2] == "stereo" ? 2 : 1;
+		sound.dataLength = Std.parseInt(el.att.dataLength);
+		sound.isMP3 = el.has.cacheFormat; // appears to only be an attribute for MP3s
+		document.sounds.add(sound);
+		return sound;
+	}
+
+	function parseBitmap(el:Access):XFLBitmap {
+		var bitmap = new XFLBitmap();
+		bitmap.width = Math.round(Std.parseInt(el.att.frameRight) / 20);
+		bitmap.height = Math.round(Std.parseInt(el.att.frameBottom) / 20);
+		bitmap.isJPEG = el.has.isJPEG && el.att.isJPEG == "true";
+		document.bitmaps.add(bitmap);
+		return bitmap;
+	}
+
+	function parseFont(el:Access):XFLFont {
+		var font = new XFLFont();
+		font.name = el.att.name;
+		return font;
+	}
+
+	function parseSymbol(el:Access):XFLSymbol {
+		var symbol = new XFLSymbol();
+		symbol.href = el.att.href;
+		var path = Path.join([libraryDir, symbol.href]);
+		var content = File.getContent(path);
+		var root = new Access(Xml.parse(content).firstElement());
+		symbol.name = root.att.name;
+		symbol.timeline = parseTimeline(root.node.timeline.x.firstElement());
+		if (el.has.scaleGridLeft) {
+			var left = Std.parseFloat(el.att.scaleGridLeft);
+			var top = Std.parseFloat(el.att.scaleGridTop);
+			var right = Std.parseFloat(el.att.scaleGridRight);
+			var bottom = Std.parseFloat(el.att.scaleGridBottom);
+			scale9Grid = new XFLRectangle(left, top, right - left, bottom - top);
+		}
+		return symbol;
+	}
+
+	function parseTimeline(el:Access):XFLTimeline {
+		var timeline = new XFLTimeline();
+		timeline.name = el.att.name;
+		if (el.hasNode.layers) {
+			for (layer in el.node.layers.elements) {
+				var xflLayer = parseLayer(el);
+				xflLayer._parent = timeline;
+				xflLayer.index = timeline.layers.length;
+				timeline.layers.push(xflLayer);
+				timeline.duration = Std.int(Math.max(timeline.duration, xflLayer.duration));
+			}
+		}
+	}
+
+	function parseLayer(el:Access):XFLLayer {
+		var layer = new XFLLayer();
+		layer.name = el.att.name;
+		layer.visible = el.has.visible ? el.att.visible == "true" : true;
+
+		if (el.has.parentLayerIndex) {
+			layer.parentLayerIndex = Std.parseInt(el.att.parentLayerIndex);
+		}
+
+		if (el.has.layerType) {
+			layer.layerType = switch (el.att.layerType) {
+				case "folder":
+					FOLDER;
+				case "mask":
+					MASK;
+				default:
+					NONE;
+			};
+		}
+
+		if (el.hasNode.frames) {
+			for (frame in el.node.frames.elements) {
+				var xflFrame = parseFrame(frame);
+				xflFrame._parent = layer;
+				xflFrame.index = layer.frames.length;
+				layer.frames.push(xflFrame);
+				layer.duration = Std.int(Math.max(layer.duration, xflFrame.index + xflFrame.duration));
+			}
+		}
+	}
+
+	function parseFrame(el:Access):XFLFrame {
+		var frame = new XFLFrame();
+		if (el.has.index) {
+			frame.index = Std.parseInt(el.att.index);
+		}
+		if (el.has.duration) {
+			frame.duration = Std.parseInt(el.att.duration);
+		}
+		if (el.has.name) {
+			frame.name = el.att.name;
+		}
+		if (el.has.tweenType) {
+			frame.tweenType = el.att.tweenType;
+		}
+		if (el.hasNode.Actionscript && el.node.Actionscript.hasNode.script) {
+			frame.actionScript = el.node.Actionscript.node.script.innerData;
+		}
+
+		if (el.hasNode.elements) {
+			for (element in el.node.elements.elements) {
+				var xflElement = parseElement(element);
+				xflElement._parent = frame;
+				frame.elements.push(xflElement);
+			}
+		}
+		return frame;
+	}
+
+	function parseElement(el:Access):XFLElement {
+		var element:XFLElement;
+		switch (el.name) {
+			case "DOMShape":
+				element = parseShape(el);
+			case "DOMSymbolInstance", "DOMComponentInstance", "DOMBitmapInstance":
+				element = parseInstance(el);
+			case "DOMGroup":
+				element = parseGroup(el);
+			case "DOMStaticText", "DOMDynamicText", "DOMInputText":
+				element = parseTextField(el);
+			default:
+				throw "Unknown element type: " + el.name;
+		}
+		if (el.hasNode.matrix) {
+			element.matrix = parseMatrix(el.node.matrix.node.Matrix);
+		}
+		if (el.hasNode.transformationPoint) {
+			element.origin = parsePoint(el.node.transformationPoint.node.Point);
+		}
+		if (el.hasNode.color) {
+			element.colorTransform = parseColorTransform(el.node.color.node.Color);
+		}
+		if (el.hasNode.filters) {
+			element.filters = [];
+			for (filterEl in el.node.filters.elements) {
+				if (filterEl.has.isEnabled && filterEl.att.isEnabled == "false")
+					continue;
+				var xflFilter = parseFilter(filterEl);
+				element.filters.push(xflFilter);
+			}
+		}
+	}
+
+	function parseShape(el:Access):XFLShape {
+		var shape = new XFLShape();
+		if (el.has.fillStyle0) {
+			shape.fillStyleIndex = Std.parseInt(el.att.fillStyle0) - 1;
+		}
+		if (el.has.fillStyle1) {
+			shape.fillStyleIndex = Std.parseInt(el.att.fillStyle1) - 1;
+		}
+		if (el.has.strokeStyle) {
+			shape.lineStyleIndex = Std.parseInt(el.att.strokeStyle) - 1;
+		}
+		for (c in new XFLEdgeIterator(el.att.edges)) {
+			shape.commands.push(c);
+		}
+		return shape;
+	}
+
+	function parseInstance(el:Access):XFLInstance {
+		var instance:XFLInstance = new XFLInstance();
+		switch (el.name) {
+			case "DOMSymbolInstance", "DOMComponentInstance":
+				instance = parseSymbolInstance(el);
+			case "DOMBitmapInstance":
+				instance = parseBitmapInstance(el);
+		}
+		instance.libraryItemName = el.att.libraryItemName;
+	}
+
+	function parseSymbolInstance(el:Access):XFLSymbolInstance {
+		var symbolInstance = new XFLSymbolInstance();
+		if (el.has.name) {
+			symbolInstance.name = el.att.name;
+		}
+		if (el.has.symbolType) {
+			switch el.att.symbolType {
+				case "button":
+					symbolInstance.symbolType = BUTTON;
+				case "graphic":
+					symbolInstance.symbolType = GRAPHIC;
+					symbolInstance.firstFrame = el.has.firstFrame ? Std.parseInt(el.att.firstFrame) : 0;
+					symbolInstance.lastFrame = el.has.lastFrame ? Std.parseInt(el.att.lastFrame) : -1;
+					switch el.att.loop {
+						case "loop":
+							symbolInstance.loop = LOOP;
+						case "play once":
+							symbolInstance.loop = PLAY_ONCE;
+						case "single frame":
+							symbolInstance.loop = SINGLE_FRAME;
+						case "play once reverse":
+							symbolInstance.loop = PLAY_ONCE_REVERSE;
+						case "loop reverse":
+							symbolInstance.loop = LOOP_REVERSE;
+					}
+				case "movieclip":
+					symbolInstance.symbolType = MOVIE_CLIP;
+				default:
+					throw "Unknown symbol type: " + el.att.symbolType;
+			}
+		} else {
+			symbolInstance.symbolType = MOVIE_CLIP;
+		}
+		if (el.has.isVisible) {
+			symbolInstance.visible = el.att.isVisible != "false";
+		}
+		if (el.has.cacheAsBitmap) {
+			symbolInstance.cacheAsBitmap = el.att.cacheAsBitmap == "true";
+		}
+		if (el.has.exportAsBitmap) {
+			symbolInstance.exportAsBitmap = el.att.exportAsBitmap == "true";
+		}
+		if (el.has.blendMode) {
+			switch (el.att.blendMode) {
+				case "normal":
+					symbolInstance.blendMode = NORMAL;
+				case "layer":
+					symbolInstance.blendMode = LAYER;
+				case "darken":
+					symbolInstance.blendMode = DARKEN;
+				case "multiply":
+					symbolInstance.blendMode = MULTIPLY;
+				case "lighten":
+					symbolInstance.blendMode = LIGHTEN;
+				case "screen":
+					symbolInstance.blendMode = SCREEN;
+				case "overlay":
+					symbolInstance.blendMode = OVERLAY;
+				case "hardlight":
+					symbolInstance.blendMode = HARDLIGHT;
+				case "add":
+					symbolInstance.blendMode = ADD;
+				case "subtract":
+					symbolInstance.blendMode = SUBTRACT;
+				case "difference":
+					symbolInstance.blendMode = DIFFERENCE;
+				case "invert":
+					symbolInstance.blendMode = INVERT;
+				case "alpha":
+					symbolInstance.blendMode = ALPHA;
+				case "erase":
+					symbolInstance.blendMode = ERASE;
+				default:
+					throw "Unknown blend mode: " + el.att.blendMode;
+			};
+		}
+		if (el.hasNode.MatteColor) {
+			symbolInstance.opaqueBackground = el.node.MatteColor.att.color;
+		}
+		if (el.name == "DOMComponentInstance" && el.hasNode.parametersAsXML) {
+			symbolInstance.metaData = [];
+			var parametersXml = Xml.parse(el.node.parametersAsXML.innerData);
+			for (param in parametersXml.elements()) {
+				var p = new Access(param);
+				var name = p.node.Inspectable.att.name;
+				var value = p.node.Inspectable.att.defaultValue;
+				var type = p.node.Inspectable.att.type;
+				symbolInstance.metaData.set(name, value);
+			}
+		}
+		return symbolInstance;
+	}
+
+	function parseBitmapInstance(el:Access):XFLBitmapInstance {
+		var bitmapInstance = new XFLBitmapInstance();
+		return bitmapInstance;
+	}
+
+	function parseGroup(el:Access):XFLGroup {
+		var group = new XFLGroup();
+		for (element in el.node.members.elements) {
+			var xflElement = parseElement(element);
+			group.elements.push(xflElement);
+		}
+		group.matrix.identity();
+		return group;
+	}
+
+	function parseTextField(el:Access):XFLTextField {
+		var textField = new XFLTextField();
+		textField.selectable = el.has.isSelectable && el.att.isSelectable == "true";
+		textField.width = Std.parseFloat(el.att.width);
+		textField.height = Std.parseFloat(el.att.height);
+		textField.password = false;
+		textField.multiline = false;
+		textField.wrap = true;
+
+		switch el.name {
+			case "DOMStaticText":
+				textField.textFieldType = STATIC;
+				textField.multiline = true;
+			case "DOMDynamicText":
+				textField.textFieldType = DYNAMIC;
+			case "DOMInputText":
+				textField.textFieldType = INPUT;
+			default:
+				throw "Unknown text field type: " + el.name;
+		}
+
+		if (el.has.lineType) {
+			switch el.att.lineType {
+				case "singleline":
+					textField.multiline = false;
+				case "multiline":
+					textField.multiline = true;
+				case "multiline no wrap":
+					textField.multiline = true;
+					textField.wrap = false;
+				case "password":
+					textField.password = true;
+				default:
+					throw "Unknown line type: " + el.att.lineType;
+			}
+		}
+
+		var allText = "";
+		var textFormat:XFLTextFormat;
+		if (el.hasNode.textRuns) {
+			for (textRun in el.node.textRuns.nodes.DOMTextRun) {
+				var text = ~/\r/g.replace(textRun.node.characters.innerData, "\n");
+				textFormat = new XFLTextFormat();
+				var textAttrs = textRun.node.textAttrs.node.DOMTextAttrs;
+				textFormat.alignment = textAttrs.has.alignment ? textAttrs.att.alignment : "left";
+				textFormat.indent = textAttrs.has.indent ? Std.parseFloat(textAttrs.att.indent) : 0.0;
+				textFormat.leftMargin = textAttrs.has.leftMargin ? Std.parseFloat(textAttrs.att.leftMargin) : 0.0;
+				textFormat.rightMargin = textAttrs.has.rightMargin ? Std.parseFloat(textAttrs.att.rightMargin) : 0.0;
+				textFormat.lineSpacing = textAttrs.has.lineSpacing ? Std.parseFloat(textAttrs.att.lineSpacing) : 0.0;
+				textFormat.lineHeight = textAttrs.has.lineHeight ? Std.parseFloat(textAttrs.att.lineHeight) : 0.0;
+				textFormat.font = textAttrs.has.face ? textAttrs.att.face : "ArialMT";
+				textFormat.color = textAttrs.has.fillColor ? textAttrs.att.fillColor : "#000000";
+				textFormat.size = textAttrs.has.size ? Std.parseFloat(textAttrs.att.size) : 12.0;
+				if (textAttrs.has.autoKern && textAttrs.att.autoKern == "false") {
+					textFormat.kerning = false;
+				}
+				textFormat.beginIndex = allText.length;
+				textFormat.endIndex = allText.length + text.length;
+				textField.textFormats.push(textFormat);
+				allText += text;
+			}
+		}
+		textField.text = allText;
+		return textField;
+	}
+}
+
+class XFLDocument extends XFLEntity {
+	public var timelines:XFLCollection<XFLTimeline> = new XFLCollection<XFLTimeline>();
+	public var media:XFLCollection<XFLMedia> = new XFLCollection<XFLMedia>();
+	public var symbols:XFLCollection<XFLSymbol> = new XFLCollection<XFLSymbol>();
+	public var bitmaps:XFLCollection<XFLBitmap> = new XFLCollection<XFLBitmap>();
+	public var fonts:XFLCollection<XFLFont> = new XFLCollection<XFLFont>();
+	public var sounds:XFLCollection<XFLSound> = new XFLCollection<XFLSound>();
+
+	public var width:Int;
+	public var height:Int;
+	public var frameRate:Int;
+
+	public var timeline(get, never):XFLTimeline;
+
+	public function exportSVG(exportDir:String, svgSettings:SVGSerializer.SVGSerializerSettings) {
+		FileSystem.createDirectory(exportDir);
+		var svg = new SVGSerializer(this, svgSettings);
+		File.saveContent(Path.join([exportDir, "document.svg"]), svg.toString());
+	}
+
+	public function exportJSON(exportDir:String) {
+		FileSystem.createDirectory(exportDir);
+		var json = new JSONSerializer(this);
+		File.saveContent(Path.join([exportDir, "document.json"]), json.toString());
+	}
+
+	function get_timeline():XFLTimeline {
+		for (timeline in timelines) {
+			return timeline;
+		}
+		return null;
 	}
 
 	public function getTimelineByName(name:String):XFLTimeline {
-		return timelineMap.get(name);
+		return timelines.get(name);
 	}
 
 	public function getSymbol(name:String):XFLSymbol {
@@ -215,8 +585,8 @@ class XFLDocument extends XFLEntity {
 		return sounds.get(name);
 	}
 
-	override public function toJSON() {
-		return {
+	public override function toJSON() {
+		return Utils.merge(super.toJSON(), {
 			width: width,
 			height: height,
 			frameRate: frameRate,
@@ -225,38 +595,17 @@ class XFLDocument extends XFLEntity {
 			bitmaps: bitmaps,
 			fonts: fonts,
 			sounds: sounds,
-		};
+		});
 	}
 
-	// get/set -----
-
-	override function get_document():XFLDocument {
+	override public function get_document():XFLDocument {
 		return this;
 	}
 }
 
-class XFLEntity {
-	private var _parent:XFLEntity;
-	private var _el:Access;
-
-	public var parent(get, never):XFLEntity;
-	public var document(get, never):XFLDocument;
-
-	public function new(parent:XFLEntity, el:Access) {
-		_parent = parent;
-		_el = el;
-	}
-
-	function get_parent():XFLEntity {
-		return _parent;
-	}
-
-	function get_document():XFLDocument {
-		return _parent != null ? _parent.document : null;
-	}
-
-	public function toJSON():Dynamic {
-		return null;
+class XFLDocumentJSON extends XFLDocument {
+	public function new(path) {
+		super();
 	}
 }
 
@@ -265,38 +614,16 @@ class XFLMedia extends XFLEntity {
 	public var name:String;
 	public var href:String;
 	public var binDataHref:String;
-	public var externalFilePath:String;
+	public var externalFileHref:String;
 	public var externalFileSize:Int;
 	public var dateModified:Int;
-	public var binDataPath:String;
 
-	public function new(document:XFLDocument, el:Access) {
-		super(document, el);
-		type = switch (el.name) {
-			case "DOMSoundItem": SOUND;
-			case "DOMBitmapItem": BITMAP;
-			default: null;
-		};
-		name = el.att.name;
-		href = el.att.name;
-		externalFilePath = Path.join([document.dir, el.att.sourceExternalFilepath]);
-		externalFileSize = el.has.externalFileSize ? Std.parseInt(el.att.externalFileSize) : 0;
-		dateModified = Std.parseInt(el.att.sourceLastImported);
-
-		if (el.has.soundDataHRef) {
-			binDataHref = el.att.soundDataHRef;
-		} else if (el.has.bitmapDataHRef) {
-			binDataHref = el.att.bitmapDataHRef;
-		}
-		binDataPath = Path.join([document.binDir, binDataHref]);
-	}
-
-	override public function toJSON() {
-		return {
+	public override function toJSON() {
+		return Utils.merge(super.toJSON(), {
 			type: type,
 			name: name,
 			href: href,
-		};
+		});
 	}
 }
 
@@ -307,18 +634,6 @@ class XFLSound extends XFLMedia {
 	public var channelCount:Int;
 	public var bitsPerSample:Int;
 	public var dataLength:Int;
-
-	public function new(document:XFLDocument, el:Access) {
-		super(document, el);
-		var format = el.att.format;
-		var split = format.toLowerCase().split(" ");
-		sampleCount = Std.parseInt(el.att.sampleCount);
-		sampleRate = Std.parseInt(split[0]) * 1000;
-		bitsPerSample = Std.parseInt(split[1]);
-		channelCount = split[2] == "stereo" ? 2 : 1;
-		dataLength = Std.parseInt(el.att.dataLength);
-		isMP3 = el.has.cacheFormat; // appears to only be an attribute for MP3s
-	}
 
 	override public function toJSON() {
 		return Utils.merge(super.toJSON(), {
@@ -336,13 +651,6 @@ class XFLBitmap extends XFLMedia {
 	public var height:Int;
 	public var isJPEG:Bool;
 
-	public function new(document:XFLDocument, el:Access) {
-		super(document, el);
-		width = Math.round(Std.parseInt(el.att.frameRight) / 20);
-		height = Math.round(Std.parseInt(el.att.frameBottom) / 20);
-		isJPEG = el.has.isJPEG && el.att.isJPEG == "true";
-	}
-
 	override public function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			width: width,
@@ -354,12 +662,7 @@ class XFLBitmap extends XFLMedia {
 class XFLFont extends XFLEntity {
 	public var name:String;
 
-	public function new(document:XFLDocument, el:Access) {
-		super(document, el);
-		name = el.att.name;
-	}
-
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			name: name,
 		});
@@ -367,30 +670,12 @@ class XFLFont extends XFLEntity {
 }
 
 class XFLSymbol extends XFLEntity {
-	public var path:String;
 	public var timeline:XFLTimeline;
 	public var href:String;
 	public var name:String;
 	public var scale9Grid:XFLRectangle;
 
-	public function new(document:XFLDocument, el:Access) {
-		super(document, el);
-		href = el.att.href;
-		path = Path.join([document.libraryDir, href]);
-		var content = File.getContent(path);
-		var root = new Access(Xml.parse(content).firstElement());
-		name = root.att.name;
-		timeline = new XFLTimeline(document, new Access(root.node.timeline.x.firstElement()));
-		if (el.has.scaleGridLeft) {
-			var left = Std.parseFloat(el.att.scaleGridLeft);
-			var top = Std.parseFloat(el.att.scaleGridTop);
-			var right = Std.parseFloat(el.att.scaleGridRight);
-			var bottom = Std.parseFloat(el.att.scaleGridBottom);
-			scale9Grid = new XFLRectangle(left, top, right - left, bottom - top);
-		}
-	}
-
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			name: name,
 			href: href,
@@ -405,19 +690,7 @@ class XFLTimeline extends XFLEntity {
 	public var duration:Int;
 	public var frames(get, never):Array<XFLFrame>;
 
-	public function new(document:XFLDocument, el:Access) {
-		super(document, el);
-		name = el.att.name;
-		if (el.hasNode.layers) {
-			for (layer in el.node.layers.elements) {
-				var xflLayer = new XFLLayer(this, layer);
-				layers.push(xflLayer);
-				duration = Std.int(Math.max(duration, xflLayer.duration));
-			}
-		}
-	}
-
-	function get_frames():Array<XFLFrame> {
+	public function get_frames():Array<XFLFrame> {
 		var result:Array<XFLFrame> = [];
 		for (layer in layers) {
 			for (frame in layer.frames) {
@@ -449,7 +722,7 @@ class XFLTimeline extends XFLEntity {
 		return result;
 	}
 
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			name: name,
 			layers: layers,
@@ -458,7 +731,7 @@ class XFLTimeline extends XFLEntity {
 }
 
 class XFLLayer extends XFLEntity {
-	public var timeline(default, null):XFLTimeline;
+	public var timeline(get, null):XFLTimeline;
 	public var index:Int;
 	public var name:String;
 	public var frames:Array<XFLFrame> = [];
@@ -466,44 +739,14 @@ class XFLLayer extends XFLEntity {
 	public var duration:Int = 0;
 	public var layerType:XFLLayerType = NONE;
 	public var parentLayerIndex:Int = -1;
-	public var frameMap:Map<Int, XFLFrame> = new Map();
+	public var frameMap:Map<Int, XFLFrame>; // todo: generate on get
 	public var parentLayer(get, never):XFLLayer;
 
-	public function new(timeline:XFLTimeline, el:Access) {
-		super(timeline, el);
-		this.timeline = timeline;
-		name = el.att.name;
-		visible = el.has.visible ? el.att.visible == "true" : true;
-
-		if (el.has.parentLayerIndex) {
-			parentLayerIndex = Std.parseInt(el.att.parentLayerIndex);
-		}
-
-		if (el.has.layerType) {
-			layerType = switch (el.att.layerType) {
-				case "folder":
-					FOLDER;
-				case "mask":
-					MASK;
-				default:
-					NONE;
-			};
-		}
-
-		if (el.hasNode.frames) {
-			for (frame in el.node.frames.elements) {
-				var xflFrame = new XFLFrame(this, frame);
-				frames.push(xflFrame);
-				duration = Std.int(Math.max(duration, xflFrame.index + xflFrame.duration));
-				for (i in xflFrame.index...(xflFrame.index + xflFrame.duration)) {
-					frameMap.set(i, xflFrame);
-				}
-			}
-		}
-		index = timeline.layers.length;
+	private inline function get_timeline():XFLTimeline {
+		return cast _parent;
 	}
 
-	function get_parentLayer():XFLLayer {
+	public function get_parentLayer():XFLLayer {
 		return parentLayerIndex != -1 ? timeline.layers[parentLayerIndex] : null;
 	}
 
@@ -511,7 +754,7 @@ class XFLLayer extends XFLEntity {
 		return frameMap.get(index);
 	}
 
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			index: index,
 			name: name,
@@ -533,39 +776,11 @@ class XFLFrame extends XFLEntity {
 	public var next(get, never):XFLFrame;
 	public var firstSymbolInstance(get, never):XFLSymbolInstance;
 
-	public function new(layer:XFLLayer, el:Access) {
-		super(layer, el);
-		this.layer = layer;
-
-		frameArrayIndex = layer.frames.length;
-		if (el.has.index) {
-			index = Std.parseInt(el.att.index);
-		}
-		if (el.has.duration) {
-			duration = Std.parseInt(el.att.duration);
-		}
-		if (el.has.name) {
-			name = el.att.name;
-		}
-		if (el.has.tweenType) {
-			tweenType = el.att.tweenType;
-		}
-		if (el.hasNode.Actionscript && el.node.Actionscript.hasNode.script) {
-			actionScript = el.node.Actionscript.node.script.innerData;
-		}
-
-		if (el.hasNode.elements) {
-			for (element in el.node.elements.elements) {
-				elements.push(XFLElement.from(this, element));
-			}
-		}
-	}
-
-	function get_next():XFLFrame {
+	public function get_next():XFLFrame {
 		return layer.frames[frameArrayIndex + 1];
 	}
 
-	function get_firstSymbolInstance():XFLSymbolInstance {
+	public function get_firstSymbolInstance():XFLSymbolInstance {
 		for (element in elements) {
 			if (element.type == XFLElementType.SYMBOL_INSTANCE) {
 				return cast element;
@@ -574,7 +789,7 @@ class XFLFrame extends XFLEntity {
 		return null;
 	}
 
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			index: index,
 			duration: duration,
@@ -586,33 +801,14 @@ class XFLFrame extends XFLEntity {
 }
 
 class XFLEdge extends XFLEntity {
-	public var fillStyleIndex(default, null):Int;
-	public var lineStyleIndex(default, null):Int;
-	public var commands(default, null):Array<XFLPathCommand>;
+	public var fillStyleIndex(default, null):Int = -1;
+	public var lineStyleIndex(default, null):Int = -1;
+	public var commands(default, null):Array<XFLPathCommand> = [];
 	public var fillStyle(get, never):XFLFillStyle;
 	public var lineStyle(get, never):XFLLineStyle;
 	public var hasFillStyle(get, never):Bool;
 	public var hasLineStyle(get, never):Bool;
 	public var shape(get, never):XFLShape;
-
-	public function new(shape:XFLShape, el:Access) {
-		super(shape, el);
-		fillStyleIndex = -1;
-		lineStyleIndex = -1;
-		commands = [];
-		if (el.has.fillStyle0) {
-			fillStyleIndex = Std.parseInt(el.att.fillStyle0) - 1;
-		}
-		if (el.has.fillStyle1) {
-			fillStyleIndex = Std.parseInt(el.att.fillStyle1) - 1;
-		}
-		if (el.has.strokeStyle) {
-			lineStyleIndex = Std.parseInt(el.att.strokeStyle) - 1;
-		}
-		for (c in new XFLEdgeIterator(el.att.edges)) {
-			commands.push(c);
-		}
-	}
 
 	private function get_fillStyle():XFLFillStyle {
 		return shape.fills[fillStyleIndex];
@@ -630,11 +826,11 @@ class XFLEdge extends XFLEntity {
 		return lineStyleIndex != -1;
 	}
 
-	private function get_shape():XFLShape {
+	private inline function get_shape():XFLShape {
 		return cast this._parent;
 	}
 
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			fillStyleIndex: fillStyleIndex,
 			lineStyleIndex: lineStyleIndex,
@@ -651,49 +847,11 @@ class XFLElement extends XFLEntity {
 	public var colorTransform:XFLColorTransform;
 	public var frame(get, never):XFLFrame;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
-
-		matrix = el.hasNode.matrix ? XFLMatrix.from(el.node.matrix.node.Matrix) : new XFLMatrix();
-		if (el.hasNode.transformationPoint) {
-			origin = XFLPoint.from(el.node.transformationPoint.node.Point);
-		}
-		if (el.hasNode.color) {
-			colorTransform = XFLColorTransform.fromXfl(el.node.color.node.Color);
-		}
-		if (el.hasNode.filters) {
-			filters = [];
-			for (filterEl in el.node.filters.elements) {
-				if (filterEl.has.isEnabled && filterEl.att.isEnabled == "false")
-					continue;
-				filters.push(new XFLFilter(this, filterEl));
-			}
-		}
-	}
-
 	private function get_frame():XFLFrame {
 		return cast this._parent;
 	}
 
-	public static function from(parent:XFLEntity, el:Access):XFLElement {
-		switch (el.name) {
-			case "DOMShape":
-				return new XFLShape(parent, el);
-			case "DOMSymbolInstance", "DOMComponentInstance":
-				return new XFLSymbolInstance(parent, el);
-			case "DOMGroup":
-				return new XFLGroup(parent, el);
-			case "DOMBitmapInstance":
-				return new XFLBitmapInstance(parent, el);
-			case "DOMStaticText", "DOMDynamicText", "DOMInputText":
-				return new XFLTextField(parent, el);
-			default:
-				throw "Unknown element type: " + el.name;
-		}
-		return null;
-	}
-
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			type: type,
 			matrix: matrix,
@@ -705,36 +863,12 @@ class XFLElement extends XFLEntity {
 }
 
 class XFLShape extends XFLElement {
-	public var fills:Array<XFLFillStyle>;
-	public var strokes:Array<XFLLineStyle>;
-	public var edges:Array<XFLEdge>;
+	public var fills:Array<XFLFillStyle> = [];
+	public var strokes:Array<XFLLineStyle> = [];
+	public var edges:Array<XFLEdge> = [];
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
+	public function new() {
 		type = SHAPE;
-
-		fills = [];
-		strokes = [];
-		edges = [];
-
-		if (el.hasNode.fills) {
-			for (fillStyle in el.node.fills.elements) {
-				fills[Std.parseInt(fillStyle.att.index) - 1] = new XFLFillStyle(this, fillStyle);
-			}
-		}
-		if (el.hasNode.strokes) {
-			for (stroke in el.node.strokes.elements) {
-				var lineStyle = new Access(stroke.x.firstElement());
-				strokes[Std.parseInt(stroke.att.index) - 1] = new XFLLineStyle(this, lineStyle);
-			}
-		}
-		if (el.hasNode.edges) {
-			for (edge in el.node.edges.elements) {
-				if (edge.has.edges) {
-					edges.push(new XFLEdge(this, edge));
-				}
-			}
-		}
 	}
 
 	override public function toJSON() {
@@ -749,12 +883,6 @@ class XFLShape extends XFLElement {
 class XFLInstance extends XFLElement {
 	public var libraryItemName:String;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
-
-		this.libraryItemName = el.att.libraryItemName;
-	}
-
 	override public function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			libraryItemName: libraryItemName,
@@ -763,17 +891,10 @@ class XFLInstance extends XFLElement {
 }
 
 class XFLGroup extends XFLElement {
-	public var elements:Array<XFLElement>;
+	public var elements:Array<XFLElement> = [];
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
+	public function new() {
 		type = GROUP;
-		matrix.identity(); // weird.
-
-		elements = [];
-		for (element in el.node.members.elements) {
-			elements.push(XFLElement.from(this, element));
-		}
 	}
 
 	override public function toJSON() {
@@ -787,8 +908,8 @@ class XFLSymbolInstance extends XFLInstance {
 	public var symbol(get, never):XFLSymbol;
 	public var name:String;
 	public var symbolType:XFLSymbolType;
-	public var firstFrame:Int;
-	public var lastFrame:Int;
+	public var firstFrame:Int = 0;
+	public var lastFrame:Int = -1;
 	public var loop:XFLSymbolLoop;
 	public var visible:Bool = true;
 	public var cacheAsBitmap:Bool = false;
@@ -797,97 +918,9 @@ class XFLSymbolInstance extends XFLInstance {
 	public var opaqueBackground:String;
 	public var metaData:Map<String, Dynamic>;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
+	public function new(parent:XFLEntity) {
+		super(parent);
 		type = SYMBOL_INSTANCE;
-		if (el.has.name) {
-			name = el.att.name;
-		}
-		if (el.has.symbolType) {
-			switch el.att.symbolType {
-				case "button":
-					symbolType = BUTTON;
-				case "graphic":
-					symbolType = GRAPHIC;
-					firstFrame = el.has.firstFrame ? Std.parseInt(el.att.firstFrame) : 0;
-					lastFrame = el.has.lastFrame ? Std.parseInt(el.att.lastFrame) : -1;
-					switch el.att.loop {
-						case "loop":
-							loop = LOOP;
-						case "play once":
-							loop = PLAY_ONCE;
-						case "single frame":
-							loop = SINGLE_FRAME;
-						case "play once reverse":
-							loop = PLAY_ONCE_REVERSE;
-						case "loop reverse":
-							loop = LOOP_REVERSE;
-					}
-				case "movieclip":
-					symbolType = MOVIE_CLIP;
-				default:
-					throw "Unknown symbol type: " + el.att.symbolType;
-			}
-		} else {
-			symbolType = MOVIE_CLIP;
-		}
-		if (el.has.isVisible) {
-			visible = el.att.isVisible != "false";
-		}
-		if (el.has.cacheAsBitmap) {
-			cacheAsBitmap = el.att.cacheAsBitmap == "true";
-		}
-		if (el.has.exportAsBitmap) {
-			exportAsBitmap = el.att.exportAsBitmap == "true";
-		}
-		if (el.has.blendMode) {
-			switch (el.att.blendMode) {
-				case "normal":
-					blendMode = NORMAL;
-				case "layer":
-					blendMode = LAYER;
-				case "darken":
-					blendMode = DARKEN;
-				case "multiply":
-					blendMode = MULTIPLY;
-				case "lighten":
-					blendMode = LIGHTEN;
-				case "screen":
-					blendMode = SCREEN;
-				case "overlay":
-					blendMode = OVERLAY;
-				case "hardlight":
-					blendMode = HARDLIGHT;
-				case "add":
-					blendMode = ADD;
-				case "subtract":
-					blendMode = SUBTRACT;
-				case "difference":
-					blendMode = DIFFERENCE;
-				case "invert":
-					blendMode = INVERT;
-				case "alpha":
-					blendMode = ALPHA;
-				case "erase":
-					blendMode = ERASE;
-				default:
-					throw "Unknown blend mode: " + el.att.blendMode;
-			};
-		}
-		if (el.hasNode.MatteColor) {
-			opaqueBackground = el.node.MatteColor.att.color;
-		}
-		if (el.name == "DOMComponentInstance" && el.hasNode.parametersAsXML) {
-			metaData = [];
-			var parametersXml = Xml.parse(el.node.parametersAsXML.innerData);
-			for (param in parametersXml.elements()) {
-				var p = new Access(param);
-				var name = p.node.Inspectable.att.name;
-				var value = p.node.Inspectable.att.defaultValue;
-				var type = p.node.Inspectable.att.type;
-				metaData.set(name, value);
-			}
-		}
 	}
 
 	private function get_symbol():XFLSymbol {
@@ -907,8 +940,8 @@ class XFLSymbolInstance extends XFLInstance {
 class XFLBitmapInstance extends XFLInstance {
 	public var bitmap(get, never):XFLBitmap;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
+	public function new(parent:XFLEntity) {
+		super(parent);
 		type = BITMAP_INSTANCE;
 	}
 
@@ -947,71 +980,9 @@ class XFLTextField extends XFLElement {
 	public var textFormats:Array<XFLTextFormat> = [];
 	public var defaultTextFormat(get, never):Null<XFLTextFormat>;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
-
+	public function new(parent:XFLEntity) {
+		super(parent);
 		type = TEXT_FIELD;
-		selectable = el.has.isSelectable && el.att.isSelectable == "true";
-		width = Std.parseFloat(el.att.width);
-		height = Std.parseFloat(el.att.height);
-		password = false;
-		multiline = false;
-		wrap = true;
-
-		switch el.name {
-			case "DOMStaticText":
-				textFieldType = STATIC;
-				multiline = true;
-			case "DOMDynamicText":
-				textFieldType = DYNAMIC;
-			case "DOMInputText":
-				textFieldType = INPUT;
-			default:
-				throw "Unknown text field type: " + el.name;
-		}
-
-		if (el.has.lineType) {
-			switch el.att.lineType {
-				case "singleline":
-					multiline = false;
-				case "multiline":
-					multiline = true;
-				case "multiline no wrap":
-					multiline = true;
-					wrap = false;
-				case "password":
-					password = true;
-				default:
-					throw "Unknown line type: " + el.att.lineType;
-			}
-		}
-
-		var allText = "";
-		var textFormat;
-		if (el.hasNode.textRuns) {
-			for (textRun in el.node.textRuns.nodes.DOMTextRun) {
-				var text = ~/\r/g.replace(textRun.node.characters.innerData, "\n");
-				textFormat = new XFLTextFormat();
-				var textAttrs = textRun.node.textAttrs.node.DOMTextAttrs;
-				textFormat.alignment = textAttrs.has.alignment ? textAttrs.att.alignment : "left";
-				textFormat.indent = textAttrs.has.indent ? Std.parseFloat(textAttrs.att.indent) : 0.0;
-				textFormat.leftMargin = textAttrs.has.leftMargin ? Std.parseFloat(textAttrs.att.leftMargin) : 0.0;
-				textFormat.rightMargin = textAttrs.has.rightMargin ? Std.parseFloat(textAttrs.att.rightMargin) : 0.0;
-				textFormat.lineSpacing = textAttrs.has.lineSpacing ? Std.parseFloat(textAttrs.att.lineSpacing) : 0.0;
-				textFormat.lineHeight = textAttrs.has.lineHeight ? Std.parseFloat(textAttrs.att.lineHeight) : 0.0;
-				textFormat.font = textAttrs.has.face ? textAttrs.att.face : "ArialMT";
-				textFormat.color = textAttrs.has.fillColor ? textAttrs.att.fillColor : "#000000";
-				textFormat.size = textAttrs.has.size ? Std.parseFloat(textAttrs.att.size) : 12.0;
-				if (textAttrs.has.autoKern && textAttrs.att.autoKern == "false") {
-					textFormat.kerning = false;
-				}
-				textFormat.beginIndex = allText.length;
-				textFormat.endIndex = allText.length + text.length;
-				textFormats.push(textFormat);
-				allText += text;
-			}
-		}
-		this.text = allText;
 	}
 
 	public function get_defaultTextFormat():XFLTextFormat {
@@ -1036,22 +1007,7 @@ class XFLTextField extends XFLElement {
 class XFLFillStyle extends XFLEntity {
 	public var fill:XFLFill;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
-		el = new Access(el.x.firstElement());
-		switch (el.name) {
-			case "SolidColor":
-				fill = new XFLSolidFill(this, el);
-			case "RadialGradient", "LinearGradient":
-				fill = new XFLGradientFill(this, el);
-			case "BitmapFill":
-				fill = new XFLBitmapFill(this, el);
-			default:
-				throw "Unknown fill type: " + el.name;
-		}
-	}
-
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			fill: fill,
 		});
@@ -1062,10 +1018,8 @@ class XFLSolidFill extends XFLFill {
 	public var color:String;
 	public var alpha:Float;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
-		color = el.has.color ? el.att.color : "#000000";
-		alpha = el.has.alpha ? Std.parseFloat(el.att.alpha) : 1.0;
+	public function new(parent:XFLEntity) {
+		super(parent);
 		type = SOLID_FILL;
 	}
 
@@ -1086,25 +1040,9 @@ class XFLGradientFill extends XFLFill {
 	public var entries:Array<XFLGradientEntry> = [];
 	public var hash(get, never):String;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
+	public function new(parent:XFLEntity) {
+		super(parent);
 		type = GRADIENT_FILL;
-		gradientType = el.name == "LinearGradient" ? LINEAR : RADIAL;
-		matrix = el.hasNode.matrix ? XFLMatrix.from(el.node.matrix.node.Matrix) : new XFLMatrix();
-		spreadMethod = el.has.spreadMethod ? switch (el.att.spreadMethod) {
-			case "pad": PAD;
-			case "reflect": REFLECT;
-			case "repeat": REPEAT;
-			default: throw "Unknown spread method: " + el.att.spreadMethod;
-		} : PAD;
-		interpolationMethod = el.has.interpolationMethod ? switch (el.att.interpolationMethod) {
-			case "RGB": RGB;
-			case "linearRGB": LINEAR_RGB;
-			default: throw "Unknown interpolation method: " + el.att.interpolationMethod;
-		} : RGB;
-		for (entry in el.nodes.GradientEntry) {
-			entries.push(new XFLGradientEntry(this, entry));
-		}
 	}
 
 	private function get_hash():String {
@@ -1130,22 +1068,25 @@ class XFLGradientEntry extends XFLEntity {
 	public var ratio:Float;
 	public var hash(get, never):String;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
-		color = el.has.color ? el.att.color : "#000000";
-		alpha = el.has.alpha ? Std.parseFloat(el.att.alpha) : 1.0;
-		ratio = el.has.ratio ? Std.parseFloat(el.att.ratio) : 0.0;
-	}
-
 	private function get_hash():String {
 		return Md5.encode(color + " " + alpha + " " + ratio);
 	}
 
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			color: color,
 			alpha: alpha,
 			ratio: ratio,
+		});
+	}
+}
+
+class XFLFill extends XFLEntity {
+	public var type:XFLFillType;
+
+	public override function toJSON() {
+		return Utils.merge(super.toJSON(), {
+			type: type,
 		});
 	}
 }
@@ -1157,14 +1098,7 @@ class XFLBitmapFill extends XFLFill {
 	public var bitmap(get, never):XFLBitmap;
 	public var fillStyle(get, never):XFLFillStyle;
 
-	public function new(fillStyle:XFLFillStyle, el:Access) {
-		super(fillStyle, el);
-		matrix = el.hasNode.matrix ? XFLMatrix.from(el.node.matrix.node.Matrix) : new XFLMatrix();
-		matrix.a /= 20;
-		matrix.b /= 20;
-		matrix.c /= 20;
-		matrix.d /= 20;
-		bitmapPath = el.has.bitmapPath ? el.att.bitmapPath : "";
+	public function new() {
 		type = BITMAP_FILL;
 	}
 
@@ -1188,85 +1122,16 @@ class XFLBitmapFill extends XFLFill {
 	}
 }
 
-class XFLFill extends XFLEntity {
-	public var type:XFLFillType;
-
-	override public function toJSON() {
-		return Utils.merge(super.toJSON(), {
-			type: type,
-		});
-	}
-}
-
 class XFLLineStyle extends XFLEntity {
 	public var type:XFLStrokeType;
-	public var fill:XFLFillStyle;
-	public var scaleMode:XFLLineScaleMode;
-	public var caps:XFLCapsStyle;
-	public var joints:XFLJointsStyle;
-	public var weight:Float;
-	public var miterLimit:Float;
+	public var fill:XFLFillStyle = new XFLFillStyle();
+	public var scaleMode:XFLLineScaleMode = NORMAL;
+	public var caps:XFLCapsStyle = ROUND;
+	public var joints:XFLJointsStyle = ROUND;
+	public var weight:Float = 1.0;
+	public var miterLimit:Float = 4.0;
 
-	public function new(parent:XFLEntity, el:Access) {
-		super(parent, el);
-		switch (el.name) {
-			case "SolidStroke":
-				type = SOLID_STROKE;
-			case "DashedStroke":
-				type = DASHED_STROKE;
-			case "HatchedStroke":
-				type = HATCHED_STROKE;
-			case "StippleStroke":
-				type = STIPPLE_STROKE;
-			case "RaggedStroke":
-				type = RAGGED_STROKE;
-			case "DottedStroke":
-				type = DOTTED_STROKE;
-		}
-		if (el.has.scaleMode) {
-			switch (el.att.scaleMode) {
-				case "none":
-					scaleMode = NONE;
-				case "normal":
-					scaleMode = NORMAL;
-				case "horizontal":
-					scaleMode = HORIZONTAL;
-				case "vertical":
-					scaleMode = VERTICAL;
-			}
-		} else {
-			scaleMode = NORMAL;
-		}
-		if (el.has.caps) {
-			switch (el.att.caps) {
-				case "none":
-					caps = NONE;
-				case "round":
-					caps = ROUND;
-				case "square":
-					caps = SQUARE;
-			}
-		} else {
-			caps = ROUND;
-		}
-		if (el.has.joints) {
-			switch (el.att.joints) {
-				case "miter":
-					joints = MITER;
-				case "round":
-					joints = ROUND;
-				case "bevel":
-					joints = BEVEL;
-			}
-		} else {
-			joints = ROUND;
-		}
-		weight = el.has.weight ? Std.parseFloat(el.att.weight) : 1.0;
-		miterLimit = el.has.miterLimit && joints == MITER ? Std.parseFloat(el.att.miterLimit) : 4.0;
-		fill = new XFLFillStyle(this, el.node.fill);
-	}
-
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			type: type,
 			scaleMode: scaleMode,
@@ -1284,49 +1149,11 @@ class XFLFilter extends XFLEntity {
 	public var params:Map<String, Dynamic>;
 	public var hash(get, never):String;
 
-	public function new(element:XFLElement, el:Access) {
-		super(element, el);
-		type = switch el.name {
-			case "BlurFilter":
-				BLUR;
-			case "DropShadowFilter":
-				DROP_SHADOW;
-			case "GlowFilter":
-				GLOW;
-			case "BevelFilter":
-				BEVEL;
-			case "GradientGlowFilter":
-				GRADIENT_GLOW;
-			case "GradientBevelFilter":
-				GRADIENT_BEVEL;
-			case "AdjustColorFilter":
-				ADJUST_COLOR;
-			default:
-				throw "Unknown filter type: " + el.name;
-		}
-		params = new Map<String, Dynamic>();
-		for (key in el.x.attributes()) {
-			var value:Dynamic = el.x.get(key);
-			try {
-				value = Json.parse(value);
-			} catch (e) {}
-			params.set(key, value);
-		}
-
-		if (el.hasNode.GradientEntry) {
-			var entries:Array<XFLGradientEntry> = [];
-			for (entry in el.nodes.GradientEntry) {
-				entries.push(new XFLGradientEntry(this, entry));
-			}
-			params.set("entries", entries);
-		}
-	}
-
 	private function get_hash():String {
 		return Md5.encode(type + " " + params.toString());
 	}
 
-	override public function toJSON() {
+	public override function toJSON() {
 		return Utils.merge(super.toJSON(), {
 			type: type,
 			params: params,
@@ -1392,7 +1219,7 @@ class XFLMatrix {
 		return a == 1 && b == 0 && c == 0 && d == 1 && tx == 0 && ty == 0;
 	}
 
-	static public function from(el:Access):XFLMatrix {
+	public static function _fromXML(el:Access):XFLMatrix {
 		var matrix = new XFLMatrix();
 		matrix.a = el.has.a ? Std.parseFloat(el.att.a) : 1.0;
 		matrix.b = el.has.b ? Std.parseFloat(el.att.b) : 0.0;
@@ -1403,15 +1230,8 @@ class XFLMatrix {
 		return matrix;
 	}
 
-	public function toJSON() {
-		return {
-			a: a,
-			b: b,
-			c: c,
-			d: d,
-			tx: tx,
-			ty: ty,
-		};
+	public override function toJSON() {
+		return [a, b, c, d, tx, ty];
 	}
 }
 
@@ -1427,6 +1247,10 @@ class XFLRectangle {
 		this.width = width;
 		this.height = height;
 	}
+
+	public override function toJSON() {
+		return [x, y, width, height];
+	}
 }
 
 class XFLPoint {
@@ -1438,18 +1262,15 @@ class XFLPoint {
 		this.y = y;
 	}
 
-	static public function from(el:Access):XFLPoint {
+	public static function _fromXML(el:Access):XFLPoint {
 		var point = new XFLPoint();
 		point.x = el.has.x ? Std.parseFloat(el.att.x) : 0.0;
 		point.y = el.has.y ? Std.parseFloat(el.att.y) : 0.0;
 		return point;
 	}
 
-	public function toJSON() {
-		return {
-			x: x,
-			y: y,
-		};
+	public override function toJSON() {
+		return [x, y];
 	}
 }
 
@@ -1496,7 +1317,7 @@ class XFLColorTransform {
 		return ct;
 	}
 
-	static public function fromXfl(el:Access):XFLColorTransform {
+	public static function _fromXML(el:Access):XFLColorTransform {
 		if (el.has.tintMultiplier || el.has.tintColor) {
 			var tintColor = el.has.tintColor ? el.att.tintColor : "#000000";
 			var tintMultiplier = el.has.tintMultiplier ? Std.parseFloat(el.att.tintMultiplier) : 1.0;
@@ -1519,17 +1340,17 @@ class XFLColorTransform {
 			+ greenOffset + " " + blueOffset);
 	}
 
-	public function toJSON() {
-		return {
-			alphaMultiplier: alphaMultiplier,
-			redMultiplier: redMultiplier,
-			greenMultiplier: greenMultiplier,
-			blueMultiplier: blueMultiplier,
-			alphaOffset: alphaOffset,
-			redOffset: redOffset,
-			greenOffset: greenOffset,
-			blueOffset: blueOffset,
-		};
+	public override function toJSON() {
+		return [
+			alphaMultiplier,
+			redMultiplier,
+			greenMultiplier,
+			blueMultiplier,
+			alphaOffset,
+			redOffset,
+			greenOffset,
+			blueOffset
+		];
 	}
 }
 
@@ -1613,13 +1434,6 @@ class XFLEdgeIterator {
 typedef XFLPathCommand = {
 	var type:XFLPathCommandType;
 	var values:Array<Float>;
-}
-
-typedef ExportSettings = {
-	var ?outputDir:String;
-	var ?media:Bool;
-	var ?json:Bool;
-	var ?svg:SVGSerializer.SVGSerializerSettings;
 }
 
 enum XFLTextFieldType {

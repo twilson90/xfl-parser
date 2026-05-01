@@ -16,6 +16,7 @@ import openfl.display.MovieClip;
 import openfl.display.InterpolationMethod;
 import openfl.display.SpreadMethod;
 import openfl.display.GradientType;
+import openfl.display._internal.IBitmapDrawableType;
 import openfl.display.LineScaleMode;
 import openfl.display.CapsStyle;
 import openfl.display.JointStyle;
@@ -35,11 +36,13 @@ using StringTools;
 
 @:access(openfl.geom.ColorTransform)
 @:access(openfl.display.DisplayObject)
+@:access(openfl.text.Font)
 @:access(openfl.geom.Matrix)
 class OpenFlFactory {
 	public var bitmaps:Map<String, BitmapData> = new Map<String, BitmapData>();
 	public var xfl:XFLDocument;
 	public var excludeHiddenLayers:Bool = true;
+	public var createHandlers:Array<(DisplayObject, IBitmapDrawableType) -> DisplayObject> = [];
 
 	static private var tempMatrix:Matrix = new Matrix();
 	static private var tempColorTransform:ColorTransform = new ColorTransform();
@@ -53,7 +56,7 @@ class OpenFlFactory {
 
 	public function createScene(name:String = null):MovieClip {
 		var movieClip = new MovieClip();
-		var xflTimeline = name == null ? xfl.timeline : xfl.getTimelineByName(name);
+		var xflTimeline = name == null ? xfl.timeline : xfl.getTimeline(name);
 		var timeline = new Timeline2(this, xflTimeline);
 		movieClip.attachTimeline(timeline);
 		return movieClip;
@@ -265,8 +268,19 @@ class OpenFlFactory {
 				textField.text = xflTextField.text;
 				for (xflTextFormat in xflTextField.textFormats) {
 					textFormat = new TextFormat();
-					var font = Font.getFont(xflTextFormat.font);
-					textFormat.font = font.familyName;
+					// var font = Font.getFont(xflTextFormat.font);
+					// if (font != null) {
+					// 	var openFlFont:openfl.text.Font = null;
+					// 	openFlFont = openfl.text.Font.__fontByName.get(font.familyName);
+					// 	if (openFlFont == null) {
+					// 		openFlFont = openfl.text.Font.fromFile(font.path);
+					// 		openfl.text.Font.registerFont(openFlFont);
+					// 	}
+					// 	if (openFlFont != null) {
+					// 		textFormat.font = openFlFont.fontName;
+					// 	}
+					// }
+					textFormat.font = xflTextFormat.font;
 					textFormat.align = xflTextFormat.alignment;
 					textFormat.kerning = xflTextFormat.kerning;
 					textFormat.rightMargin = Std.int(xflTextFormat.rightMargin);
@@ -291,6 +305,10 @@ class OpenFlFactory {
 			default:
 				trace("Unsupported element type: " + element.type);
 				curr = new DisplayObject();
+		}
+
+		for (handler in createHandlers) {
+			curr = handler(curr, curr.__drawableType);
 		}
 
 		if (curr != null) {
