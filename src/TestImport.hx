@@ -1,10 +1,10 @@
 package;
 
-import xfl.XFLDocument;
+import xfl.core.Document;
 
 class TestImport {
 	static function main() {
-		var document = new XFLDocument("./export/document.json");
+		var document = Document.fromFile("C:/Projects/xfl-parser/out/document.json");
 		trace(document);
 	}
 }

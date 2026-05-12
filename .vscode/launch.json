@@ -11,8 +11,8 @@
             "type": "hl",
             "cwd": "${workspaceFolder}",
             "program": "bin/main.hl",
-            "args": ["fla/test.fla/test.xfl"],
-            "preLaunchTask": "build hxml"
+            "args": ["fla/test3.fla/test3.xfl"],
+            "preLaunchTask": "build_hl",
         },
     ]
 }

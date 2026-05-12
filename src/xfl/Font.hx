@@ -3,10 +3,12 @@ package xfl;
 import haxe.io.Bytes;
 import haxe.io.BytesInput;
 import haxe.io.BytesData;
+import haxe.io.Path;
+#if sys
 import sys.io.File;
 import sys.FileSystem;
-import haxe.io.Path;
 
+#endif;
 class Font {
 	public static var cache:Map<String, Font> = new Map<String, Font>();
 	private static var systemFontsLoaded:Bool = false;

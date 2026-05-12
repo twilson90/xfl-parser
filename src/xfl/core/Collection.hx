@@ -1,4 +1,9 @@
-class XFLCollectionData<T:XFLNamedEntity> {
+package xfl.core;
+
+import xfl.core.Types;
+import haxe.ds.StringMap;
+
+class CollectionData<T:NamedEntity> {
 	var map:StringMap<T> = new StringMap<T>();
 	var keys:Array<String> = [];
 
@@ -53,12 +58,16 @@ class XFLCollectionData<T:XFLNamedEntity> {
 }
 
 @:forward
-abstract XFLCollection<T:XFLNamedEntity>(XFLCollectionData<T>) {
+abstract Collection<T:NamedEntity>(CollectionData<T>) {
 	public inline function new() {
-		this = new XFLCollectionData<T>();
+		this = new CollectionData<T>();
 	}
 
 	@:arrayAccess public inline function arrayGet(i:Int):T {
 		return this.at(i);
 	}
 }
+
+typedef NamedEntity = {
+	name:String
+};

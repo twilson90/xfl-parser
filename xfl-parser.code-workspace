@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../openfl"
+		}
+	],
+	"settings": {
+		"haxe.enableServerView": true
+	}
+}

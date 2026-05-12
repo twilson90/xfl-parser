@@ -4,137 +4,164 @@ import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
 import haxe.zip.Compress;
 
-/**
- * Encodes raw pixel data into a PNG file.
- * Input pixels must be in row‑major order, either RGB (3 bytes per pixel) or RGBA (4 bytes per pixel).
- */
 class PNGEncoder {
-	// PNG signature bytes
-	static var SIGNATURE = Bytes.ofString("\u0089PNG\r\n\u001a\n");
+	// ----------------------------------------------------------------------------
+	// Public API
+	// ----------------------------------------------------------------------------
+	public static function encode(pixels:Bytes, width:Int, height:Int, isTransparent:Bool, compression:Int = 0):Bytes {
+		var bpp = (isTransparent) ? 4 : 3;
+		var expectedSize = width * height * bpp;
+		if (pixels.length != expectedSize)
+			throw "Pixel data size mismatch";
 
-	/**
-	 * Encodes raw pixel data into a PNG image.
-	 * @param pixels  Flat array of pixel bytes (R,G,B,[A]) in row‑major order.
-	 * @param width   Image width in pixels.
-	 * @param height  Image height in pixels.
-	 * @param hasAlpha Whether the input includes an alpha channel (RGBA). Default false (RGB).
-	 * @return        A Bytes object containing the complete PNG file.
-	 */
-	public static function encode(pixels:Bytes, width:Int, height:Int, hasAlpha:Bool = false, compression:Int = 8):Bytes {
-		var bytesPerPixel = hasAlpha ? 4 : 3;
-		var expectedLen = width * height * bytesPerPixel;
-		if (pixels.length != expectedLen)
-			throw 'Invalid pixel data length: expected $expectedLen, got ${pixels.length}';
+		var swapped = Bytes.alloc(pixels.length);
+		var numPixels = Std.int(pixels.length / bpp);
 
-		// ----- Prepare filtered scanlines (filter type 0 = None) -----
-		var scanlineLen = width * bytesPerPixel;
-		var filtered = new BytesBuffer();
-		for (y in 0...height) {
-			// Filter type byte (0 for None)
-			filtered.addByte(0);
-			// Raw pixel data for this row
-			var offset = y * scanlineLen;
-			filtered.addBytes(pixels, offset, scanlineLen);
+		// 1. Build raw image data: each scanline preceded by filter byte (0 = none)
+		var rawBuf = new BytesBuffer();
+		var rowLen = width * bpp;
+		var pos = 0;
+		for (_ in 0...height) {
+			rawBuf.addByte(0); // filter type 0
+			for (i in 0...rowLen)
+				rawBuf.addByte(pixels.get(pos + i));
+			pos += rowLen;
+		}
+		var rawData = rawBuf.getBytes();
+		var idatData:Bytes = null;
+		if (compression == 0) {
+			// 2. Compress raw data with Zlib (header + stored DEFLATE blocks + Adler‑32)
+			var zlibHeader = Bytes.ofHex("7801"); // CM=8, CINFO=7, FCHECK=1
+			var deflateData = deflateStored(rawData);
+			var adler = adler32(rawData);
+			var idatBuf = new BytesBuffer();
+			idatBuf.addBytes(zlibHeader, 0, zlibHeader.length);
+			idatBuf.addBytes(deflateData, 0, deflateData.length);
+			addInt32ToBuffer(idatBuf, adler);
+			idatData = idatBuf.getBytes();
+		} else {
+			idatData = Compress.run(rawData, 8);
 		}
 
-		// ----- Compress the filtered data with zlib -----
-		var compressed = Compress.run(filtered.getBytes(), compression); // compression level 8 (good balance)
+		// 3. Assemble PNG
+		var png = new BytesBuffer();
+		// PNG signature
+		var sig = Bytes.ofHex("89504e470d0a1a0a");
+		png.addBytes(sig, 0, sig.length);
 
-		// ----- Build PNG file -----
-		var out = new BytesBuffer();
+		// IHDR chunk
+		var ihdrBuf = new BytesBuffer();
+		addInt32ToBuffer(ihdrBuf, width);
+		addInt32ToBuffer(ihdrBuf, height);
+		ihdrBuf.addByte(8); // bit depth
+		ihdrBuf.addByte((isTransparent) ? 6 : 2); // colour type
+		ihdrBuf.addByte(0); // compression method (0 = deflate)
+		ihdrBuf.addByte(0); // filter method (0 = none)
+		ihdrBuf.addByte(0); // interlace method (0 = no interlace)
+		writeChunk(png, "IHDR", ihdrBuf.getBytes());
 
-		// Write signature
-		out.addBytes(SIGNATURE, 0, SIGNATURE.length);
+		// IDAT chunk
+		writeChunk(png, "IDAT", idatData);
 
-		// Write IHDR chunk
-		writeChunk(out, "IHDR", buildIHDR(width, height, hasAlpha));
+		// IEND chunk
+		writeChunk(png, "IEND", Bytes.alloc(0));
 
-		// Write IDAT chunk(s) – split into 65535‑byte max chunks
-		var maxChunkSize = 65535;
-		var offset = 0;
-		while (offset < compressed.length) {
-			var size = Std.int(Math.min(maxChunkSize, compressed.length - offset));
-			var chunkData = compressed.sub(offset, size);
-			writeChunk(out, "IDAT", chunkData);
-			offset += size;
-		}
-
-		// Write IEND chunk
-		writeChunk(out, "IEND", Bytes.alloc(0));
-
-		return out.getBytes();
+		return png.getBytes();
 	}
 
-	// -----------------------------------------------------------------
-	// Helper: build IHDR chunk data (13 bytes)
-	// -----------------------------------------------------------------
-	static function buildIHDR(width:Int, height:Int, hasAlpha:Bool):Bytes {
-		var buf = new BytesBuffer();
-		writeInt32(buf, width);
-		writeInt32(buf, height);
-		buf.addByte(8); // bit depth
-		buf.addByte(hasAlpha ? 6 : 2); // color type: 2=RGB, 6=RGBA
-		buf.addByte(0); // compression method (deflate)
-		buf.addByte(0); // filter method (adaptive)
-		buf.addByte(0); // interlace method (none)
-		return buf.getBytes();
+	// ----------------------------------------------------------------------------
+	// PNG chunk helpers
+	// ----------------------------------------------------------------------------
+	static function writeChunk(buf:BytesBuffer, type:String, data:Bytes):Void {
+		// length
+		addInt32ToBuffer(buf, data.length);
+		// chunk type
+		var typeBytes = Bytes.ofString(type);
+		buf.addBytes(typeBytes, 0, 4);
+		// chunk data
+		buf.addBytes(data, 0, data.length);
+		// CRC (over type + data)
+		var crc = updateCRC(0xFFFFFFFF, typeBytes, 0, 4);
+		crc = updateCRC(crc, data, 0, data.length);
+		crc ^= 0xFFFFFFFF;
+		addInt32ToBuffer(buf, crc);
 	}
 
-	// -----------------------------------------------------------------
-	// Helper: write a PNG chunk (length, type, data, CRC)
-	// -----------------------------------------------------------------
-	static function writeChunk(out:BytesBuffer, type:String, data:Bytes):Void {
-		// Length (4 bytes, big‑endian)
-		writeInt32(out, data.length);
-		// Type (4 bytes)
-		for (i in 0...4)
-			out.addByte(type.charCodeAt(i));
-		// Data
-		out.addBytes(data, 0, data.length);
-		// CRC (of type + data)
-		var crc = computeCRC(type, data);
-		writeInt32(out, crc);
+	// ----------------------------------------------------------------------------
+	// Helpers for writing big-endian integers
+	// ----------------------------------------------------------------------------
+	static inline function addInt32ToBuffer(buf:BytesBuffer, v:Int):Void {
+		buf.addByte((v >>> 24) & 0xFF);
+		buf.addByte((v >>> 16) & 0xFF);
+		buf.addByte((v >>> 8) & 0xFF);
+		buf.addByte(v & 0xFF);
 	}
 
-	// -----------------------------------------------------------------
-	// CRC32 implementation (PNG uses ISO/IEC 8802-3:1989 polynomial)
-	// -----------------------------------------------------------------
+	// ----------------------------------------------------------------------------
+	// CRC‑32 (ITU V.42, same as PNG uses)
+	// ----------------------------------------------------------------------------
 	static var crcTable:Array<Int> = null;
 
-	static function initCRCTable():Void {
+	static function initCRC():Void {
 		crcTable = [];
-		for (n in 0...256) {
-			var c = n;
-			for (k in 0...8) {
-				c = (c & 1) != 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		for (i in 0...256) {
+			var c = i;
+			for (_ in 0...8) {
+				c = if ((c & 1) != 0) (c >>> 1) ^ 0xEDB88320 else (c >>> 1);
 			}
-			crcTable[n] = c;
+			crcTable[i] = c;
 		}
 	}
 
-	static function computeCRC(type:String, data:Bytes):Int {
+	static function updateCRC(crc:Int, data:Bytes, offset:Int, len:Int):Int {
 		if (crcTable == null)
-			initCRCTable();
-
-		var crc = 0xffffffff;
-		// Update with type bytes
-		for (i in 0...4) {
-			crc = crcTable[(crc ^ type.charCodeAt(i)) & 0xff] ^ (crc >>> 8);
+			initCRC();
+		var end = offset + len;
+		for (i in offset...end) {
+			crc = (crc >>> 8) ^ crcTable[(crc ^ data.get(i)) & 0xFF];
 		}
-		// Update with data bytes
-		for (i in 0...data.length) {
-			crc = crcTable[(crc ^ data.get(i)) & 0xff] ^ (crc >>> 8);
-		}
-		return crc ^ 0xffffffff;
+		return crc;
 	}
 
-	// -----------------------------------------------------------------
-	// Write a 32‑bit integer in big‑endian order
-	// -----------------------------------------------------------------
-	static inline function writeInt32(buf:BytesBuffer, v:Int):Void {
-		buf.addByte((v >>> 24) & 0xff);
-		buf.addByte((v >>> 16) & 0xff);
-		buf.addByte((v >>> 8) & 0xff);
-		buf.addByte(v & 0xff);
+	// ----------------------------------------------------------------------------
+	// Adler‑32 (used by Zlib)
+	// ----------------------------------------------------------------------------
+	static function adler32(data:Bytes):Int {
+		var s1 = 1, s2 = 0;
+		for (i in 0...data.length) {
+			s1 = (s1 + (data.get(i) & 0xFF)) % 65521;
+			s2 = (s2 + s1) % 65521;
+		}
+		return (s2 << 16) | s1;
+	}
+
+	// ----------------------------------------------------------------------------
+	// DEFLATE: stored (uncompressed) blocks, maximum block size 65535 bytes
+	// ----------------------------------------------------------------------------
+	static function deflateStored(data:Bytes):Bytes {
+		var buf = new BytesBuffer();
+		var pos = 0;
+		var remaining = data.length;
+		while (remaining > 0) {
+			var blockSize = remaining > 65535 ? 65535 : remaining;
+			var bfinal = (blockSize == remaining) ? 1 : 0;
+			// block header: BFINAL (bit0) + BTYPE=00 (bits1-2)
+			buf.addByte(bfinal);
+			// LEN and NLEN (little‑endian, 16‑bit)
+			var len = blockSize;
+			var nlen = (~len) & 0xFFFF;
+			buf.addByte(len & 0xFF);
+			buf.addByte((len >> 8) & 0xFF);
+			buf.addByte(nlen & 0xFF);
+			buf.addByte((nlen >> 8) & 0xFF);
+			// data
+			for (i in 0...blockSize)
+				buf.addByte(data.get(pos + i));
+			pos += blockSize;
+			remaining -= blockSize;
+			if (bfinal == 1)
+				break;
+		}
+		return buf.getBytes();
 	}
 }

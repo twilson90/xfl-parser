@@ -4,22 +4,20 @@ import haxe.io.Bytes;
 import haxe.io.BytesInput;
 import haxe.io.BytesOutput;
 import haxe.zip.Uncompress;
-import xfl.XFLDocument.XFLMediaType;
 
-class XFLDatDecoder {
+class DatDecoder {
 	/**
-	 * Decodes an XFL .dat file from a Bytes object.
+	 * Decodes an  .dat file from a Bytes object.
 	 * @param bytes The complete file content.
 	 * @return A structure containing all decoded information.
 	 * @throws String if the format is invalid or unsupported.
 	 */
-	public static function decodeImage(bytes:Bytes, isJPEG:Bool):XFLImageData {
+	public static function decodeImage(bytes:Bytes):ImageData {
 		var input = new BytesInput(bytes);
 
 		// --- Header -------------------------------------------------
 		var b1 = input.readByte();
-		var mediaType:XFLDatMediaType = switch (b1) {
-			case 1: AUDIO;
+		var mediaType:DatMediaType = switch (b1) {
 			case 3: BITMAP;
 			default: throw "Invalid media type";
 		};
@@ -39,7 +37,11 @@ class XFLDatDecoder {
 		var rectY = readUInt32LE(input);
 		var rectH = readUInt32LE(input);
 
-		var hasTransparency = input.readByte() != 0;
+		var flags = input.readByte(); // transparency?
+		var hasTransparency = (flags & 1) != 0;
+
+		var bpp = Std.int(rowLength / width);
+		var rawDataHasTransparency = bpp == 4;
 
 		// --- Palette (only for 8‑bit depth) -----------------------
 		var palette:Array<{
@@ -55,7 +57,7 @@ class XFLDatDecoder {
 				var r = input.readByte();
 				var g = input.readByte();
 				var b = input.readByte();
-				var a = hasTransparency ? input.readByte() : 0xFF;
+				var a = rawDataHasTransparency ? input.readByte() : 0xFF;
 				palette.push({
 					r: r,
 					g: g,
@@ -86,6 +88,20 @@ class XFLDatDecoder {
 			rawData = input.readAll();
 		}
 
+		if (rawDataHasTransparency) {
+			// ARGB -> RGBA
+			var swapped = Bytes.alloc(rawData.length);
+			var numPixels = Std.int(rawData.length / 4);
+			for (i in 0...numPixels) {
+				var offset = i * 4;
+				swapped.set(offset, rawData.get(offset + 1));
+				swapped.set(offset + 1, rawData.get(offset + 2));
+				swapped.set(offset + 2, rawData.get(offset + 3));
+				swapped.set(offset + 3, rawData.get(offset + 0));
+			}
+			rawData = swapped;
+		}
+
 		// For bitmaps, we can optionally verify the decompressed size
 		if (mediaType == BITMAP) {
 			var expectedSize = rowLength * height;
@@ -99,13 +115,13 @@ class XFLDatDecoder {
 			depth: depth,
 			width: width,
 			height: height,
-			hasTransparency: hasTransparency,
+			hasTransparency: rawDataHasTransparency,
 			palette: palette,
 			compressed: compressed,
 		};
 	}
 
-	public static function decodeAudio(data:Bytes, sampleRate:Int, bitsPerSample:Int, channels:Int, sampleCount:Int, dataLength:Int):XFLAudioData {
+	public static function decodeAudio(data:Bytes, sampleRate:Int, bitsPerSample:Int, channels:Int, sampleCount:Int, dataLength:Int):AudioData {
 		if (isMP3(data)) {
 			return {
 				format: "mp3",
@@ -191,7 +207,7 @@ class XFLDatDecoder {
 	}
 }
 
-typedef XFLImageData = {
+typedef ImageData = {
 	depth:Int,
 	width:Int,
 	height:Int,
@@ -206,12 +222,12 @@ typedef XFLImageData = {
 	data:Bytes,
 }
 
-typedef XFLAudioData = {
+typedef AudioData = {
 	format:String,
 	data:Bytes,
 }
 
-enum XFLDatMediaType {
+enum DatMediaType {
 	BITMAP;
 	AUDIO;
 }

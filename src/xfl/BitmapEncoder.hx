@@ -1,9 +1,10 @@
 package xfl;
 
 import haxe.io.Bytes;
+#if sys
 import sys.io.File;
 
-class BitmapEncoder {
+#endifclass BitmapEncoder {
 	public static function encode(pixels:Bytes, width:Int, height:Int):Bytes {
 		var inputBytesPerPixel = 4;
 		var inputStride = width * inputBytesPerPixel;
@@ -35,11 +36,11 @@ class BitmapEncoder {
 			for (x in 0...width) {
 				var src = srcRow + x * inputBytesPerPixel;
 				var dst = dstRow + x * outputBytesPerPixel;
-				// ARGB -> BGRA
-				bmp.set(dst + 0, pixels.get(src + 3)); // B
-				bmp.set(dst + 1, pixels.get(src + 2)); // G
-				bmp.set(dst + 2, pixels.get(src + 1)); // R
-				bmp.set(dst + 3, pixels.get(src + 0));
+				// RGBA -> BGRA
+				bmp.set(dst + 0, pixels.get(src + 2)); // B
+				bmp.set(dst + 1, pixels.get(src + 1)); // G
+				bmp.set(dst + 2, pixels.get(src + 0)); // R
+				// bmp.set(dst + 3, pixels.get(src + 3)); // A
 			}
 
 			// zero output padding

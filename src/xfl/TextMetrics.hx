@@ -4,8 +4,10 @@ import haxe.io.Bytes;
 import haxe.io.BytesInput;
 import haxe.io.BytesData;
 import haxe.io.Path;
-import sys.io.File;
+#if sys
 import sys.FileSystem;
+import sys.io.File;
+#end
 
 /**
  * A simple font metrics calculator for TTF/OTF files.

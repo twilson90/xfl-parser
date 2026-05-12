@@ -1,28 +1,32 @@
-package xfl.factory;
+package xfl.serializer;
 
 import haxe.crypto.Base64;
-import sys.io.File;
-import xfl.XFLDocument;
+import xfl.core.Document;
 import xfl.Utils;
 import xfl.Font;
 import xfl.TextMetrics;
+import xfl.core.*;
+#if sys
+import sys.FileSystem;
+import sys.io.File;
+#end
 
 using StringTools;
 
-class SVGSerializer {
-	public var defs:Xml;
-	public var includeLibrary:Bool;
-	public var useReferences:Bool;
-	public var inlineBitmaps:Bool;
-	public var basePath:String;
-	public var bitmaps:Map<String, Xml>;
-	public var symbols:Map<String, Xml>;
-	public var patterns:Map<String, Xml>;
-	public var colorMatrices:Map<String, Xml>;
+class SVGFactory {
+	private var defs:Xml;
+	private var includeLibrary:Bool;
+	private var useReferences:Bool;
+	private var inlineBitmaps:Bool;
+	private var basePath:String;
+	private var bitmaps:Map<String, Xml>;
+	private var symbols:Map<String, Xml>;
+	private var patterns:Map<String, Xml>;
+	private var colorMatrices:Map<String, Xml>;
 
 	public function new() {}
 
-	public function serialize(doc:XFLDocument, ?settings:SVGSerializerSettings) {
+	public function serialize(doc:Document, ?settings:SVGSerializerSettings) {
 		if (settings == null)
 			settings = {};
 		this.includeLibrary = settings.includeLibrary != null ? settings.includeLibrary : true;
@@ -64,7 +68,7 @@ class SVGSerializer {
 		return haxe.xml.Printer.print(svg, true);
 	}
 
-	private function _symbolToSVG(symbol:XFLSymbol):Xml {
+	private function _symbolToSVG(symbol:Symbol):Xml {
 		var g = Xml.createElement("g");
 		for (layer in symbol.timeline.layers) {
 			if (layer.frames.length > 0) {
@@ -75,16 +79,16 @@ class SVGSerializer {
 		return g;
 	}
 
-	public function bitmapToSVG(bitmap:XFLBitmap):Xml {
+	public function bitmapToSVG(bitmap:Bitmap):Xml {
 		var image = Xml.createElement("image");
 		var href:String;
 
 		if (inlineBitmaps) {
-			var data = File.getBytes(bitmap.externalFilePath);
+			var data = bitmap.data;
 			var mime = ImageTypeDetection.detectMime(data);
 			href = "data:" + mime + ";base64," + Base64.encode(data);
 		} else {
-			href = ~/\\/.replace(bitmap.externalFilePath, "/");
+			href = ~/\\/.replace(bitmap.path, "/");
 			if (basePath != null) {
 				href = Utils.relativePath(basePath, href);
 			}
@@ -96,7 +100,7 @@ class SVGSerializer {
 		return image;
 	}
 
-	public function symbolToSVG(symbol:XFLSymbol):Xml {
+	public function symbolToSVG(symbol:Symbol):Xml {
 		if (useReferences) {
 			if (!symbols.exists(symbol.name)) {
 				var g = _symbolToSVG(symbol);
@@ -110,24 +114,24 @@ class SVGSerializer {
 		}
 	}
 
-	public function frameToSVG(frame:XFLFrame):Xml {
+	public function frameToSVG(frame:Frame):Xml {
 		var g = Xml.createElement("g");
 		for (element in frame.elements) {
 			switch element.type {
 				case SHAPE:
-					var shape:XFLShape = cast element;
+					var shape:Shape = cast element;
 					var shapeSvg = shapeToSVG(shape);
 					g.addChild(shapeSvg);
 				case SYMBOL_INSTANCE:
-					var instance:XFLSymbolInstance = cast element;
+					var instance:SymbolInstance = cast element;
 					var instanceSvg = symbolInstanceToSVG(instance);
 					g.addChild(instanceSvg);
 				case BITMAP_INSTANCE:
-					var instance:XFLBitmapInstance = cast element;
+					var instance:BitmapInstance = cast element;
 					var instanceSvg = bitmapInstanceToSVG(instance);
 					g.addChild(instanceSvg);
 				case TEXT_FIELD:
-					var textField:XFLTextField = cast element;
+					var textField:TextField = cast element;
 					var textFieldSvg = textFieldToSVG(textField);
 					g.addChild(textFieldSvg);
 				default:
@@ -137,7 +141,7 @@ class SVGSerializer {
 		return g;
 	}
 
-	public function shapeToSVG(shape:XFLShape):Xml {
+	public function shapeToSVG(shape:Shape):Xml {
 		var g = Xml.createElement("g");
 		for (edge in shape.edges) {
 			var commands = "";
@@ -145,7 +149,7 @@ class SVGSerializer {
 			var y = 0.0;
 			var startX = 0.0;
 			var startY = 0.0;
-			for (command in edge.commands) {
+			for (command in edge.edges) {
 				switch command.type {
 					case MOVE_TO:
 						if (x != command.values[0] || y != command.values[1]) {
@@ -175,53 +179,53 @@ class SVGSerializer {
 			path.set("d", commands);
 			if (edge.hasFillStyle) {
 				switch edge.fillStyle.fill.type {
-					case SOLID_FILL:
-						var fill:XFLSolidFill = cast edge.fillStyle.fill;
+					case SOLID:
+						var fill:SolidFill = cast edge.fillStyle.fill;
 						path.set("fill", fill.color);
 						path.set("fill-opacity", Std.string(fill.alpha));
-					case GRADIENT_FILL:
-						var fill:XFLGradientFill = cast edge.fillStyle.fill;
+					case GRADIENT:
+						var fill:GradientFill = cast edge.fillStyle.fill;
 						var gradient = gradientFillToSVG(fill);
 						path.set("fill", "url(#" + gradient.get("id") + ")");
-					case BITMAP_FILL:
-						var fill:XFLBitmapFill = cast edge.fillStyle.fill;
+					case BITMAP:
+						var fill:BitmapFill = cast edge.fillStyle.fill;
 						var pattern = bitmapFillToSVG(fill);
 						path.set("fill", "url(#" + pattern.get("id") + ")");
 				}
 			} else {
 				path.set("fill", "none");
 			}
-			if (edge.hasLineStyle) {
-				var lineStyle = edge.lineStyle;
-				path.set("stroke-width", Std.string(lineStyle.weight));
-				if (lineStyle.caps != null) {
-					path.set("stroke-linecap", switch lineStyle.caps {
+			if (edge.hasStrokeStyle) {
+				var strokeStyle = edge.strokeStyle;
+				path.set("stroke-width", Std.string(strokeStyle.weight));
+				if (strokeStyle.caps != null) {
+					path.set("stroke-linecap", switch strokeStyle.caps {
 						case NONE: "butt";
 						case ROUND: "round";
 						case SQUARE: "square";
 					});
 				}
-				if (lineStyle.joints != null) {
-					path.set("stroke-linejoin", switch edge.lineStyle.joints {
+				if (strokeStyle.joints != null) {
+					path.set("stroke-linejoin", switch strokeStyle.joints {
 						case MITER: "miter";
 						case ROUND: "round";
 						case BEVEL: "bevel";
 					});
 				}
-				if (lineStyle.miterLimit != 4.0) {
-					path.set("stroke-miterlimit", Std.string(lineStyle.miterLimit));
+				if (strokeStyle.miterLimit != 4.0) {
+					path.set("stroke-miterlimit", Std.string(strokeStyle.miterLimit));
 				}
-				switch lineStyle.fill.fill.type {
-					case SOLID_FILL:
-						var fill:XFLSolidFill = cast edge.lineStyle.fill.fill;
+				switch strokeStyle.fill.fill.type {
+					case SOLID:
+						var fill:SolidFill = cast strokeStyle.fill.fill;
 						path.set("stroke", fill.color);
 						path.set("stroke-opacity", Std.string(fill.alpha));
-					case GRADIENT_FILL:
-						var fill:XFLGradientFill = cast edge.lineStyle.fill.fill;
+					case GRADIENT:
+						var fill:GradientFill = cast strokeStyle.fill.fill;
 						var gradient = gradientFillToSVG(fill);
 						path.set("stroke", "url(#" + gradient.get("id") + ")");
-					case BITMAP_FILL:
-						var fill:XFLBitmapFill = cast edge.lineStyle.fill.fill;
+					case BITMAP:
+						var fill:BitmapFill = cast strokeStyle.fill.fill;
 						var pattern = bitmapFillToSVG(fill);
 						path.set("stroke", "url(#" + pattern.get("id") + ")");
 				}
@@ -232,7 +236,7 @@ class SVGSerializer {
 		return g;
 	}
 
-	public function symbolInstanceToSVG(instance:XFLSymbolInstance):Xml {
+	public function symbolInstanceToSVG(instance:SymbolInstance):Xml {
 		var g = Xml.createElement("g");
 		var ref:Xml;
 		if (useReferences) {
@@ -246,7 +250,7 @@ class SVGSerializer {
 		return g;
 	}
 
-	public function bitmapInstanceToSVG(instance:XFLBitmapInstance):Xml {
+	public function bitmapInstanceToSVG(instance:BitmapInstance):Xml {
 		var g = Xml.createElement("g");
 		var ref = bitmapToSVG(instance.bitmap);
 		g.addChild(ref);
@@ -254,7 +258,7 @@ class SVGSerializer {
 		return g;
 	}
 
-	public function textFieldToSVG(textField:XFLTextField):Xml {
+	public function textFieldToSVG(textField:TextField):Xml {
 		var text = textField.text;
 		if (textField.password) {
 			var masked = "";
@@ -283,7 +287,11 @@ class SVGSerializer {
 				leftMargin: textFormat.leftMargin,
 				rightMargin: textFormat.rightMargin,
 				letterSpacing: textFormat.letterSpacing,
-				alignment: textFormat.alignment
+				alignment: switch textFormat.alignment {
+					case LEFT: "left";
+					case RIGHT: "right";
+					case CENTER: "center";
+				}
 			});
 
 			if (i == textField.textFormats.length - 1)
@@ -341,7 +349,7 @@ class SVGSerializer {
 		return textNode;
 	}
 
-	public function applyElementAttributes(g:Xml, element:XFLElement) {
+	public function applyElementAttributes(g:Xml, element:Element) {
 		if (!element.matrix.isIdentity) {
 			g.set("transform", matrixToSVGTransform(element.matrix));
 			if (element.origin != null) {
@@ -365,11 +373,11 @@ class SVGSerializer {
 		}
 	}
 
-	public function matrixToSVGTransform(matrix:XFLMatrix):String {
+	public function matrixToSVGTransform(matrix:Matrix):String {
 		return "matrix(" + matrix.a + " " + matrix.b + " " + matrix.c + " " + matrix.d + " " + matrix.tx + " " + matrix.ty + ")";
 	}
 
-	public function gradientFillToSVG(gradient:XFLGradientFill):Xml {
+	public function gradientFillToSVG(gradient:GradientFill):Xml {
 		var hash = gradient.hash;
 		if (!patterns.exists(hash)) {
 			var pattern:Xml = null;
@@ -407,7 +415,7 @@ class SVGSerializer {
 		return patterns.get(hash);
 	}
 
-	public function filterToSVGFilter(filter:XFLFilter):Xml {
+	public function filterToSVGFilter(filter:Filter):Xml {
 		var filterEl = Xml.createElement("filter");
 		filterEl.set("id", "filter_" + filter.hash);
 		switch (filter.type) {
@@ -434,7 +442,7 @@ class SVGSerializer {
 				feDropShadow.set("flood-opacity", Std.string(opacity));
 				filterEl.addChild(feDropShadow);
 			case GLOW:
-				var feColorMatrix = colorTransformToSVGFilter(XFLColorTransform.fromColor(filter.params.exists("color") ? filter.params.get("color") : "#ff0000"));
+				var feColorMatrix = colorTransformToSVGFilter(ColorTransform.fromColor(filter.params.exists("color") ? filter.params.get("color") : "#ff0000"));
 				var feBlur = Xml.createElement("feGaussianBlur");
 				var blurX = filter.params.exists("blurX") ? filter.params.get("blurX") : 0.0;
 				var blurY = filter.params.exists("blurY") ? filter.params.get("blurY") : 0.0;
@@ -468,7 +476,7 @@ class SVGSerializer {
 		return filterEl;
 	}
 
-	public function colorTransformToSVGFilter(colorTransform:XFLColorTransform):Xml {
+	public function colorTransformToSVGFilter(colorTransform:ColorTransform):Xml {
 		var hash = colorTransform.hash;
 		if (!colorMatrices.exists(hash)) {
 			var filter = Xml.createElement("filter");
@@ -495,7 +503,7 @@ class SVGSerializer {
 		return colorMatrices.get(hash);
 	}
 
-	public function bitmapFillToSVG(fill:XFLBitmapFill):Xml {
+	public function bitmapFillToSVG(fill:BitmapFill):Xml {
 		if (!patterns.exists(fill.hash)) {
 			var pattern = Xml.createElement("pattern");
 			pattern.set("id", "bitmapFill_" + fill.hash);
