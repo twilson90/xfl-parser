@@ -1,2 +1,12 @@
 [ ] enterframe issue, how to get an event after timeline? prevent timeline moving on all sub clips when using play(); ?
 [ ] timeline speed...
+[ ] square with linestyle not drawing 0,0, 200,0 line for some reason, not closed.
+[ ] morphshape just a shape, not multiple shapes. rebuild gradient, allow tweening of gradient (entries tween to entries, tween gradient matrix)
+
+[ ] cannot completely replace buildBuffer with serialized version from precalculation phase, still need to check readGraphicsData stuff, like shaderBuffers, fills, bitmaps, etc.
+	should instead just avoid all triangulation stuff and just use hash lookup table. so calculate hash based on graphics data and fetch vertices and indices from precalculation phase. Still using inefficient DrawContexts however with lots of instanciation.
+
+[ ] avoid check overlaps in triangulation if no segments / shapes overlap
+[ ] convert graphics to graphics mesh?
+
+[ ] reusable Graphics? shared across multiple shapes / sprites? seems dumb that whenever we create a sprite of the same graphics everything is duplicated, twice memory footprint, and buffers built from scratch each time.

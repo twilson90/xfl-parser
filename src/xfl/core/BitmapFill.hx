@@ -1,19 +1,15 @@
 package xfl.core;
 
 import xfl.core.Types;
-import haxe.crypto.Md5;
 
 class BitmapFill extends Fill {
-	public var matrix:Matrix = new Matrix();
+	public var matrix:Matrix;
 	public var bitmapPath:String;
-	public var hash(get, never):String;
 
-	public function new() {
+	public function new(matrix:Matrix = null, bitmapPath:String = "") {
 		super(BITMAP);
-	}
-
-	private function get_hash():String {
-		return Md5.encode(bitmapPath + " " + matrix.a + " " + matrix.b + " " + matrix.c + " " + matrix.d + " " + matrix.tx + " " + matrix.ty);
+		this.matrix = matrix != null ? matrix : new Matrix();
+		this.bitmapPath = bitmapPath;
 	}
 
 	override public function toJSON() {

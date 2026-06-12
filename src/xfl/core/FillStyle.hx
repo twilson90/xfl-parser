@@ -2,10 +2,16 @@ package xfl.core;
 
 import xfl.core.Types;
 
-class FillStyle {
-	public var fill:Fill = new SolidFill();
+class FillStyle extends Style {
+	public var fill:Fill;
 
-	public function new() {}
+	public function new(fill:Fill = null) {
+		this.fill = fill != null ? fill : new SolidFill();
+	}
+
+	public function copy() {
+		return new FillStyle(fill.copy());
+	}
 
 	public function toJSON() {
 		return {

@@ -6,6 +6,18 @@ class Timeline extends Entity {
 	public var duration:Int = 0;
 	public var frames(get, never):Array<Frame>;
 
+	private var _layerMap:Map<Int, Layer>;
+
+	public function getLayer(index:Int):Layer {
+		if (_layerMap == null) {
+			_layerMap = new Map();
+			for (layer in layers) {
+				_layerMap.set(layer.index, layer);
+			}
+		}
+		return _layerMap.get(index);
+	}
+
 	public function get_frames():Array<Frame> {
 		var result:Array<Frame> = [];
 		for (layer in layers) {
@@ -28,9 +40,8 @@ class Timeline extends Entity {
 
 	public function getFrames(index:Int):Array<Frame> {
 		var result:Array<Frame> = [];
-		var len = layers.length;
-		for (i in 0...len) {
-			var frame = layers[len - 1 - i].getFrameAt(index);
+		for (layer in layers) {
+			var frame = layer.getFrameAt(index);
 			if (frame != null) {
 				result.push(frame);
 			}

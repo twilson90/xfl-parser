@@ -20,16 +20,12 @@ class EdgeIterator {
 		// todo: work out what S<DIGIT> means and handle it properly
 		if (buffer.length == 0)
 			return;
-		var value:Float;
-		if (buffer.charCodeAt(0) == "#".code) {
-			value = Utils.parseXflFixed(buffer) / 20.0;
-		} else {
-			value = Std.parseFloat(buffer) / 20.0;
-		}
+		var value = Utils.parseXflTwips1(buffer);
+		Utils.assert(!Math.isNaN(value));
 		values.push(value);
 	}
 
-	public function next():EdgeType {
+	public function next():Segment {
 		skipUntilCommand();
 		position++;
 
@@ -55,7 +51,7 @@ class EdgeIterator {
 		parseValue(buffer.toString(), values);
 		// buffer = new StringBuf();
 
-		var e:EdgeType;
+		var e:Segment;
 		switch (typeChar) {
 			case "|".code, "/".code:
 				return LINE(values[0], values[1], values[2], values[3]);

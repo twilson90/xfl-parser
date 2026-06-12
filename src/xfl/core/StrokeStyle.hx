@@ -2,16 +2,29 @@ package xfl.core;
 
 import xfl.core.Types;
 
-class StrokeStyle {
-	public var type:StrokeType = SOLID;
-	public var fillStyle:FillStyle = new FillStyle();
-	public var scaleMode:LineScaleMode = NORMAL;
-	public var caps:CapsStyle = ROUND;
-	public var joints:JointsStyle = ROUND;
-	public var weight:Float = 1.0;
-	public var miterLimit:Float = 4.0;
+class StrokeStyle extends Style {
+	public var type:StrokeType;
+	public var fillStyle:FillStyle;
+	public var scaleMode:LineScaleMode;
+	public var caps:CapsStyle;
+	public var joints:JointsStyle;
+	public var weight:Float;
+	public var miterLimit:Float;
 
-	public function new() {}
+	public function new(type:StrokeType = SOLID, fillStyle:FillStyle = null, scaleMode:LineScaleMode = NORMAL, caps:CapsStyle = ROUND,
+			joints:JointsStyle = ROUND, weight:Float = 1.0, miterLimit:Float = 4.0) {
+		this.type = type;
+		this.fillStyle = fillStyle != null ? fillStyle : new FillStyle();
+		this.scaleMode = scaleMode;
+		this.caps = caps;
+		this.joints = joints;
+		this.weight = weight;
+		this.miterLimit = miterLimit;
+	}
+
+	public function copy() {
+		return new StrokeStyle(type, fillStyle.copy(), scaleMode, caps, joints, weight, miterLimit);
+	}
 
 	public function toJSON() {
 		return {

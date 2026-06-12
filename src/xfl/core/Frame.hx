@@ -12,6 +12,7 @@ class Frame extends Entity {
 	public var elements:Array<Element> = [];
 	public var next(get, never):Frame;
 	public var firstSymbolInstance(get, never):SymbolInstance;
+	public var firstShape(get, never):Shape;
 
 	private inline function get_layer():Layer {
 		return cast parent;
@@ -22,8 +23,16 @@ class Frame extends Entity {
 	}
 
 	public function get_firstSymbolInstance():SymbolInstance {
+		return cast firstOfType(SYMBOL_INSTANCE);
+	}
+
+	public function get_firstShape():Shape {
+		return cast firstOfType(SHAPE);
+	}
+
+	function firstOfType(type:ElementType):Element {
 		for (element in elements) {
-			if (element._type == ElementType.SYMBOL_INSTANCE) {
+			if (element._type == type) {
 				return cast element;
 			}
 		}

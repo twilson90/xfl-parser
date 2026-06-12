@@ -1,19 +1,16 @@
 package xfl.parser;
 
 import haxe.Json;
-import haxe.crypto.Md5;
 import haxe.ds.StringMap;
-import haxe.io.Bytes;
-import haxe.io.BytesInput;
-import haxe.io.BytesOutput;
 import haxe.io.Path;
 import haxe.xml.Access;
-import haxe.zip.Uncompress;
 import xfl.core.*;
 import xfl.core.Types;
+
+using StringTools;
+
 #if sys
 import sys.io.File;
-import sys.FileSystem;
 #end
 
 class XFLParser {
@@ -186,6 +183,7 @@ class XFLParser {
 				timeline.layers.push(layer);
 				timeline.duration = Std.int(Math.max(timeline.duration, layer.duration));
 			}
+			timeline.layers.reverse();
 		}
 		return timeline;
 	}
@@ -242,17 +240,45 @@ class XFLParser {
 			for (element in el.node.elements.elements) {
 				frame.elements.push(parseElement(frame, element));
 			}
+			// frame.elements.reverse(); // elements are serialized top to bottom
 		}
+		// mergeFloatingShapes(frame.elements);
 		return frame;
 	}
 
+	// function mergeFloatingShapes(elements:Array<Element>) {
+	// 	var i = 0;
+	// 	var baseShape:Shape = null;
+	// 	var len = elements.length;
+	// 	while (i < len) {
+	// 		var e = elements[i];
+	// 		if (e._type == SHAPE) {
+	// 			baseShape = cast e;
+	// 			break;
+	// 		}
+	// 		i++;
+	// 	}
+	// 	if (baseShape == null)
+	// 		return;
+	// 	var j = i + 1;
+	// 	while (j < len) {
+	// 		var e = elements[j];
+	// 		if (baseShape != null && e._type == SHAPE) {
+	// 			baseShape.merge(cast e);
+	// 			elements.splice(j, 1);
+	// 			continue;
+	// 		}
+	// 		j++;
+	// 	}
+	// }
+
 	function parseTween(el:Access):Tween {
-		var tween = new Tween();
+		var tween:Tween;
 		switch (el.att.tweenType) {
 			case "motion":
-				tween.tweenType = CLASSIC;
+				var classicTween:ClassicTween = new ClassicTween();
 				if (el.has.motionTweenRotate) {
-					tween.rotation = switch (el.att.motionTweenRotate) {
+					classicTween.rotation = switch (el.att.motionTweenRotate) {
 						case "clockwise":
 							CLOCKWISE;
 						case "counter-clockwise":
@@ -263,39 +289,144 @@ class XFLParser {
 							NONE;
 					};
 					if (el.has.motionTweenRotateTimes) {
-						tween.numRotations = Std.parseInt(el.att.motionTweenRotateTimes);
+						classicTween.numRotations = Std.parseInt(el.att.motionTweenRotateTimes);
 					}
 				}
-				if (el.hasNode.tweens) {
-					for (easeEl in el.node.tweens.nodes.CustomEase) {
-						var ease = new Ease();
-						ease.target = switch (easeEl.att.target) {
-							case "position":
-								POSITION;
-							case "scale":
-								SCALE;
-							case "rotation":
-								ROTATION;
-							case "colors":
-								COLORS;
-							case "filters":
-								FILTERS;
-							default:
-								ALL;
-						};
+				tween = classicTween;
+
+			case "motion object":
+				var motionTween:MotionTween = new MotionTween();
+				tween = motionTween;
+			case "shape":
+				var shapeTween:ShapeTween = new ShapeTween();
+				if (el.hasNode.MorphShape) {
+					for (morphSegmentEl in el.node.MorphShape.node.morphSegments.nodes.MorphSegment) {
+						shapeTween.morphSegments.push(parseMorphSegment(morphSegmentEl));
+					}
+				}
+				tween = shapeTween;
+
+			default:
+				throw "Unknown tween type: " + el.att.tweenType;
+		};
+		if (el.hasNode.tweens) {
+			for (easeEl in el.node.tweens.elements) {
+				if (easeEl.has.easeMethodName && easeEl.att.easeMethodName == "none")
+					continue;
+				var ease = new Ease();
+				ease.target = switch (easeEl.att.target) {
+					case "position":
+						POSITION;
+					case "scale":
+						SCALE;
+					case "rotation":
+						ROTATION;
+					case "colors":
+						COLORS;
+					case "filters":
+						FILTERS;
+					default:
+						ALL;
+				};
+				switch (easeEl.name) {
+					case "CustomEase":
+						ease.type = CUSTOM;
 						for (pointEl in easeEl.nodes.Point) {
 							ease.points.push(parsePoint(pointEl));
 						}
-						tween.easing.push(ease);
-					}
+					default:
+						if (easeEl.has.method) {
+							ease.type = switch (easeEl.att.method) {
+								case "quadIn": QUAD_IN;
+								case "quadOut": QUAD_OUT;
+								case "quadInOut": QUAD_IN_OUT;
+								case "cubicIn": CUBIC_IN;
+								case "cubicOut": CUBIC_OUT;
+								case "cubicInOut": CUBIC_IN_OUT;
+								case "quartIn": QUART_IN;
+								case "quartOut": QUART_OUT;
+								case "quartInOut": QUART_IN_OUT;
+								case "quintIn": QUINT_IN;
+								case "quintOut": QUINT_OUT;
+								case "quintInOut": QUINT_IN_OUT;
+								case "sineIn": SINE_IN;
+								case "sineOut": SINE_OUT;
+								case "sineInOut": SINE_IN_OUT;
+								case "backIn": BACK_IN;
+								case "backOut": BACK_OUT;
+								case "backInOut": BACK_IN_OUT;
+								case "circIn": CIRC_IN;
+								case "circOut": CIRC_OUT;
+								case "circInOut": CIRC_IN_OUT;
+								case "bounceIn": BOUNCE_IN;
+								case "bounceOut": BOUNCE_OUT;
+								case "bounceInOut": BOUNCE_IN_OUT;
+								case "elasticIn": ELASTIC_IN;
+								case "elasticOut": ELASTIC_OUT;
+								case "elasticInOut": ELASTIC_IN_OUT;
+								default: CLASSIC;
+							};
+						} else {
+							ease.type = CLASSIC;
+						}
+						if (ease.type == CLASSIC)
+							ease.classicEase = Std.parseInt(easeEl.att.intensity);
 				}
-
-			case "motion object":
-				tween.tweenType = MOTION;
-			default:
-				tween.tweenType = NONE;
-		};
+				tween.easing.push(ease);
+			}
+		}
 		return tween;
+	}
+
+	function parseMorphSegment(el:Access):ShapeTween.MorphSegment {
+		var morphSegment = new ShapeTween.MorphSegment();
+		if (el.has.startPointA) {
+			morphSegment.startPointA = parsePointString(el.att.startPointA);
+		}
+		if (el.has.startPointB) {
+			morphSegment.startPointB = parsePointString(el.att.startPointB);
+		}
+		if (el.has.strokeIndex1) {
+			morphSegment.strokeIndex1 = Std.parseInt(el.att.strokeIndex1);
+		}
+		if (el.has.strokeIndex2) {
+			morphSegment.strokeIndex2 = Std.parseInt(el.att.strokeIndex2);
+		}
+		if (el.has.fillIndex1) {
+			morphSegment.fillIndex1 = Std.parseInt(el.att.fillIndex1);
+		}
+		if (el.has.fillIndex2) {
+			morphSegment.fillIndex2 = Std.parseInt(el.att.fillIndex2);
+		}
+		for (childEl in el.elements) {
+			switch (childEl.name) {
+				case "MorphCurves":
+					morphSegment.curves.push(parseMorphCurve(childEl));
+				default:
+					throw "Unknown child element type: " + childEl.name;
+			}
+		}
+		return morphSegment;
+	}
+
+	function parseMorphCurve(el:Access):ShapeTween.MorphCurve {
+		var morphCurve = new ShapeTween.MorphCurve();
+		if (el.has.controlPointA) {
+			morphCurve.controlPointA = parsePointString(el.att.controlPointA);
+		}
+		if (el.has.controlPointB) {
+			morphCurve.controlPointB = parsePointString(el.att.controlPointB);
+		}
+		if (el.has.anchorPointA) {
+			morphCurve.anchorPointA = parsePointString(el.att.anchorPointA);
+		}
+		if (el.has.anchorPointB) {
+			morphCurve.anchorPointB = parsePointString(el.att.anchorPointB);
+		}
+		if (el.has.isLine) {
+			morphCurve.isLine = el.att.isLine == "true";
+		}
+		return morphCurve;
 	}
 
 	function parseElement(parent:Entity, el:Access):Element {
@@ -311,7 +442,7 @@ class XFLParser {
 			default:
 				throw "Unknown element type: " + el.name;
 		}
-		if (el.hasNode.matrix) {
+		if (el.hasNode.matrix && element._type != GROUP) {
 			element.matrix = parseMatrix(el.node.matrix.node.Matrix);
 		}
 		if (el.hasNode.transformationPoint) {
@@ -393,9 +524,8 @@ class XFLParser {
 	}
 
 	function parseFillStyle(el:Access) {
-		var fillStyle = new FillStyle();
 		var fillEl = new Access(el.x.firstElement());
-		fillStyle.fill = parseFill(fillEl);
+		var fillStyle = new FillStyle(parseFill(fillEl));
 		return fillStyle;
 	}
 
@@ -470,6 +600,9 @@ class XFLParser {
 
 	function parseShape(parent:Entity, el:Access):Shape {
 		var shape = new Shape(parent);
+		if (el.has.isFloating) {
+			shape.isFloating = el.att.isFloating == "true";
+		}
 		if (el.hasNode.fills) {
 			for (fillStyleEl in el.node.fills.elements) {
 				shape.fillStyles[Std.parseInt(fillStyleEl.att.index) - 1] = parseFillStyle(fillStyleEl);
@@ -619,7 +752,7 @@ class XFLParser {
 		for (element in el.node.members.elements) {
 			group.elements.push(parseElement(parent, element));
 		}
-		group.matrix.identity();
+		// mergeFloatingShapes(group.elements);
 		return group;
 	}
 
@@ -770,5 +903,16 @@ class XFLParser {
 		point.x = el.has.x ? Std.parseFloat(el.att.x) : 0.0;
 		point.y = el.has.y ? Std.parseFloat(el.att.y) : 0.0;
 		return point;
+	}
+
+	function parsePointString(str:String):Point {
+		var parts = str.split(",");
+		if (parts.length != 2)
+			throw "Invalid point string: " + str;
+		var x = Utils.parseXflTwips2(parts[0].trim());
+		var y = Utils.parseXflTwips2(parts[1].trim());
+		Utils.assert(!Math.isNaN(x));
+		Utils.assert(!Math.isNaN(y));
+		return new Point(x, y);
 	}
 }

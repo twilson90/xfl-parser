@@ -11,6 +11,7 @@ class Element extends Entity {
 	public var frame(get, never):Frame;
 
 	public function new(type:ElementType, parent:Entity = null) {
+		Utils.assert(type != null);
 		_type = type;
 		super(parent);
 	}

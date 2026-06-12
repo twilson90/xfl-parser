@@ -52,8 +52,12 @@ class CollectionData<T:NamedEntity> {
 		return keys.length;
 	}
 
-	public function toJSON() {
+	public function toArray() {
 		return [for (k in keys) map.get(k)];
+	}
+
+	public function toJSON() {
+		return toArray();
 	}
 }
 

@@ -1,7 +1,6 @@
 package xfl.core;
 
 import xfl.core.Types;
-import haxe.crypto.Md5;
 
 class ColorTransform {
 	public var alphaMultiplier:Float = 1;
@@ -12,13 +11,19 @@ class ColorTransform {
 	public var redOffset:Int = 0;
 	public var greenOffset:Int = 0;
 	public var blueOffset:Int = 0;
-	public var hash(get, never):String;
 
 	static public var empty:ColorTransform = new ColorTransform();
+
+	static public var pool:Pool<ColorTransform> = new Pool<ColorTransform>(() -> new ColorTransform(), (ct) -> ct.identity());
 
 	public function new(alphaMultiplier:Float = 1, redMultiplier:Float = 1, greenMultiplier:Float = 1, blueMultiplier:Float = 1, alphaOffset:Int = 0,
 			redOffset:Int = 0, greenOffset:Int = 0, blueOffset:Int = 0) {
 		setTo(alphaMultiplier, redMultiplier, greenMultiplier, blueMultiplier, alphaOffset, redOffset, greenOffset, blueOffset);
+	}
+
+	public function identity() {
+		setTo(1, 1, 1, 1, 0, 0, 0, 0);
+		return this;
 	}
 
 	public inline function setTo(alphaMultiplier:Float, redMultiplier:Float, greenMultiplier:Float, blueMultiplier:Float, alphaOffset:Int, redOffset:Int,
@@ -61,9 +66,25 @@ class ColorTransform {
 		return ct;
 	}
 
-	private function get_hash():String {
-		return Md5.encode(alphaMultiplier + " " + redMultiplier + " " + greenMultiplier + " " + blueMultiplier + " " + alphaOffset + " " + redOffset + " "
-			+ greenOffset + " " + blueOffset);
+	public static function lerp(c1:ColorTransform, c2:ColorTransform, t:Float, target:ColorTransform):ColorTransform {
+		var ro = Std.int(Utils.lerp(c1.redOffset, c2.redOffset, t));
+		var go = Std.int(Utils.lerp(c1.greenOffset, c2.greenOffset, t));
+		var bo = Std.int(Utils.lerp(c1.blueOffset, c2.blueOffset, t));
+		var ao = Std.int(Utils.lerp(c1.alphaOffset, c2.alphaOffset, t));
+		var rm = Utils.lerp(c1.redMultiplier, c2.redMultiplier, t);
+		var gm = Utils.lerp(c1.greenMultiplier, c2.greenMultiplier, t);
+		var bm = Utils.lerp(c1.blueMultiplier, c2.blueMultiplier, t);
+		var am = Utils.lerp(c1.alphaMultiplier, c2.alphaMultiplier, t);
+
+		target.alphaMultiplier = am;
+		target.redMultiplier = rm;
+		target.greenMultiplier = gm;
+		target.blueMultiplier = bm;
+		target.redOffset = ro;
+		target.greenOffset = go;
+		target.blueOffset = bo;
+		target.alphaOffset = ao;
+		return target;
 	}
 
 	public function toJSON() {

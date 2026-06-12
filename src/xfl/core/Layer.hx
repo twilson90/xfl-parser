@@ -12,6 +12,7 @@ class Layer extends Entity {
 	public var parentLayerIndex:Int = -1;
 	public var parentLayer(get, never):Layer;
 	public var timeline(get, null):Timeline;
+	public var children(get, never):Array<Layer>;
 
 	private var _frameMap:Map<Int, Frame>;
 
@@ -19,8 +20,18 @@ class Layer extends Entity {
 		return cast _parent;
 	}
 
+	public function get_children():Array<Layer> {
+		var children:Array<Layer> = [];
+		for (layer in timeline.layers) {
+			if (layer.parentLayerIndex == index) {
+				children.push(layer);
+			}
+		}
+		return children;
+	}
+
 	public function get_parentLayer():Layer {
-		return parentLayerIndex != -1 ? timeline.layers[parentLayerIndex] : null;
+		return timeline.getLayer(parentLayerIndex);
 	}
 
 	public function getFrameAt(index:Int):Frame {
@@ -33,6 +44,10 @@ class Layer extends Entity {
 			}
 		}
 		return _frameMap.get(index);
+	}
+
+	public inline function getFrameAt1(index1:Int):Frame {
+		return getFrameAt(index1 - 1);
 	}
 
 	public override function toJSON() {

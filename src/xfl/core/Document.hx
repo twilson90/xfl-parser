@@ -1,7 +1,6 @@
 package xfl.core;
 
-import xfl.parser.XFLParser;
-import xfl.parser.JSONParser;
+import xfl.parser.*;
 import haxe.io.Path;
 import haxe.ds.StringMap;
 import xfl.core.Types;
@@ -74,12 +73,17 @@ class Document extends Entity {
 	}
 
 	static public function fromFile(path:String) {
-		if (Path.extension(path).toLowerCase() == "xfl") {
-			var parser = new XFLParser();
-			return parser.parse(path);
-		} else {
-			var parser = new JSONParser();
-			return parser.parse(path);
+		var ext = Path.extension(path).toLowerCase();
+		switch (ext) {
+			case "xfl":
+				var parser = new XFLParser();
+				return parser.parse(path);
+			case "zip":
+				var parser = new ZipParser();
+				return parser.parse(path);
+			default:
+				var parser = new JSONParser();
+				return parser.parse(path);
 		}
 	}
 

@@ -2,7 +2,7 @@ package xfl.core;
 
 import xfl.core.Types;
 
-@:autoBuild(xfl.macros.EntityMacro.build())
+// @:autoBuild(xfl.macros.EntityMacro.build())
 class Entity {
 	private var _parent:Entity;
 	private var _document:Document;

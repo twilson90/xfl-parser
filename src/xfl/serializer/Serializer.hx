@@ -1,8 +1,6 @@
-package xfl;
+package xfl.serializer;
 
 import haxe.crypto.Crc32;
-import haxe.crypto.Md5;
-import haxe.ds.StringMap;
 import haxe.io.Bytes;
 import haxe.io.BytesOutput;
 import haxe.io.Path;

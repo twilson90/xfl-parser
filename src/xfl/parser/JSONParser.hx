@@ -22,29 +22,9 @@ class JSONParser {
 	public function parse(filePath:String) {
 		var bytes = File.getBytes(filePath);
 		var document:Document = null;
-		if (isZip(bytes)) {
-			var entries = Reader.readZip(new BytesInput(bytes));
-			var o:Dynamic = null;
-			var map = new StringMap<Entry>();
-			for (e in entries) {
-				map.set(e.fileName, e);
-				if (e.fileName == "document.json") {
-					var data = Reader.unzip(e);
-					o = Json.parse(data.toString());
-				}
-			}
-			document = parseDocument(o);
-			document._zipEntryMap = map;
-		} else {
-			var o = Json.parse(bytes.toString());
-			document = parseDocument(o);
-		}
+		document = parseString(bytes.toString());
 		document.path = filePath;
 		return document;
-	}
-
-	static function isZip(bytes:Bytes) {
-		return (bytes.length >= 2 && bytes.get(0) == 0x50 && bytes.get(1) == 0x4B);
 	}
 
 	public function parseString(json:String):Document {
@@ -141,12 +121,47 @@ class JSONParser {
 	}
 
 	function parseTween(o:Dynamic):Tween {
-		var tween = new Tween();
-		tween.tweenType = Type.createEnumIndex(TweenType, o.tweenType);
-		tween.rotation = Type.createEnumIndex(TweenRotation, o.rotation);
-		tween.numRotations = o.numRotations;
+		var tween:Tween;
+		var tweenType = Type.createEnumIndex(TweenType, o.tweenType);
+		switch (tweenType) {
+			case SHAPE:
+				var shapeTween = new ShapeTween();
+				shapeTween.morphSegments = parseArray(o.morphSegments, parseMorphSegment);
+				tween = shapeTween;
+			case MOTION:
+				var motionTween = new MotionTween();
+				tween = motionTween;
+			case CLASSIC:
+				var classicTween = new ClassicTween();
+				classicTween.rotation = Type.createEnumIndex(TweenRotation, o.rotation);
+				classicTween.numRotations = o.numRotations;
+				tween = classicTween;
+			default:
+		}
 		tween.easing = parseArray(o.easing, parseEase);
 		return tween;
+	}
+
+	function parseMorphSegment(o:Dynamic):ShapeTween.MorphSegment {
+		var morphSegment = new ShapeTween.MorphSegment();
+		morphSegment.startPointA = parsePoint(o.startPointA);
+		morphSegment.startPointB = parsePoint(o.startPointB);
+		morphSegment.strokeIndex1 = o.strokeIndex1;
+		morphSegment.strokeIndex2 = o.strokeIndex2;
+		morphSegment.fillIndex1 = o.fillIndex1;
+		morphSegment.fillIndex2 = o.fillIndex2;
+		morphSegment.curves = parseArray(o.curves, parseMorphCurve);
+		return morphSegment;
+	}
+
+	function parseMorphCurve(o:Dynamic):ShapeTween.MorphCurve {
+		var morphCurve = new ShapeTween.MorphCurve();
+		morphCurve.controlPointA = parsePoint(o.controlPointA);
+		morphCurve.controlPointB = parsePoint(o.controlPointB);
+		morphCurve.anchorPointA = parsePoint(o.anchorPointA);
+		morphCurve.anchorPointB = parsePoint(o.anchorPointB);
+		morphCurve.isLine = o.isLine;
+		return morphCurve;
 	}
 
 	function parseEase(o:Dynamic):Ease {
@@ -158,15 +173,48 @@ class JSONParser {
 
 	function parseElement(parent:Entity, o:Dynamic):Element {
 		var type = Type.createEnumIndex(ElementType, o._type);
-		var element:Element = switch (type) {
+		var element:Element;
+		switch (type) {
 			case SHAPE:
-				parseShape(parent, o);
-			case SYMBOL_INSTANCE, BITMAP_INSTANCE:
-				parseInstance(parent, o);
+				var shape = new Shape(parent);
+				shape.fillStyles = parseArray(o.fillStyles, parseFillStyle);
+				shape.strokeStyles = parseArray(o.strokeStyles, parseStrokeStyle);
+				shape.edges = parseArray(o.edges, parseEdge);
+				element = shape;
+			case SYMBOL_INSTANCE:
+				var instance = new SymbolInstance(parent);
+				instance.name = o.name;
+				instance.symbolType = Type.createEnumIndex(SymbolType, o.symbolType);
+				instance.firstFrame = o.firstFrame;
+				instance.lastFrame = o.lastFrame;
+				instance.loop = Type.createEnumIndex(SymbolLoop, o.loop);
+				instance.visible = o.visible;
+				instance.cacheAsBitmap = o.cacheAsBitmap;
+				instance.exportAsBitmap = o.exportAsBitmap;
+				instance.blendMode = Type.createEnumIndex(BlendMode, o.blendMode);
+				instance.opaqueBackground = o.opaqueBackground;
+				instance.libraryItemName = o.libraryItemName;
+				element = instance;
+			case BITMAP_INSTANCE:
+				var instance = new BitmapInstance(parent);
+				instance.libraryItemName = o.libraryItemName;
+				element = instance;
 			case GROUP:
-				parseGroup(parent, o);
+				var group = new Group(parent);
+				group.elements = parseArray(o.elements, (o) -> parseElement(group, o));
+				element = group;
 			case TEXT_FIELD:
-				parseTextField(parent, o);
+				var textField = new TextField(parent);
+				textField.selectable = o.selectable;
+				textField.textFieldType = Type.createEnumIndex(TextFieldType, o.textFieldType);
+				textField.width = o.width;
+				textField.height = o.height;
+				textField.wrap = o.wrap;
+				textField.password = o.password;
+				textField.multiline = o.multiline;
+				textField.text = o.text;
+				textField.textFormats = parseArray(o.textFormats, parseTextFormat);
+				element = textField;
 			default:
 				throw "Unknown element type: " + o._type;
 		}
@@ -179,26 +227,6 @@ class JSONParser {
 		if (o.colorTransform != null)
 			element.colorTransform = parseColorTransform(o.colorTransform);
 		return element;
-	}
-
-	function parseGroup(parent:Entity, o:Dynamic):Group {
-		var group = new Group(parent);
-		group.elements = parseArray(o.elements, (o) -> parseElement(group, o));
-		return group;
-	}
-
-	function parseTextField(parent:Entity, o:Dynamic):TextField {
-		var textField = new TextField(parent);
-		textField.selectable = o.selectable;
-		textField.textFieldType = Type.createEnumIndex(TextFieldType, o.textFieldType);
-		textField.width = o.width;
-		textField.height = o.height;
-		textField.wrap = o.wrap;
-		textField.password = o.password;
-		textField.multiline = o.multiline;
-		textField.text = o.text;
-		textField.textFormats = parseArray(o.textFormats, parseTextFormat);
-		return textField;
 	}
 
 	function parseTextFormat(o:Dynamic):TextFormat {
@@ -219,96 +247,49 @@ class JSONParser {
 		return textFormat;
 	}
 
-	function parseInstance(parent:Entity, o:Dynamic):Instance {
-		var type = Type.createEnumIndex(ElementType, o._type);
-		var instance:Instance = switch (type) {
-			case BITMAP_INSTANCE:
-				parseBitmapInstance(parent, o);
-			case SYMBOL_INSTANCE:
-				parseSymbolInstance(parent, o);
-			default:
-				null;
-		};
-		instance.libraryItemName = o.libraryItemName;
-		return instance;
-	}
-
-	function parseBitmapInstance(parent:Entity, o:Dynamic):BitmapInstance {
-		var instance = new BitmapInstance(parent);
-		return instance;
-	}
-
-	function parseSymbolInstance(parent:Entity, o:Dynamic):SymbolInstance {
-		var instance = new SymbolInstance(parent);
-		instance.name = o.name;
-		instance.symbolType = Type.createEnumIndex(SymbolType, o.symbolType);
-		instance.firstFrame = o.firstFrame;
-		instance.lastFrame = o.lastFrame;
-		instance.loop = Type.createEnumIndex(SymbolLoop, o.loop);
-		instance.visible = o.visible;
-		instance.cacheAsBitmap = o.cacheAsBitmap;
-		instance.exportAsBitmap = o.exportAsBitmap;
-		instance.blendMode = Type.createEnumIndex(BlendMode, o.blendMode);
-		instance.opaqueBackground = o.opaqueBackground;
-		return instance;
-	}
-
-	function parseShape(parent:Entity, o:Dynamic):Shape {
-		var shape = new Shape(parent);
-		shape.fillStyles = parseArray(o.fillStyles, parseFillStyle);
-		shape.strokeStyles = parseArray(o.strokeStyles, parseStrokeStyle);
-		shape.edges = parseArray(o.edges, parseEdge);
-		return shape;
-	}
-
 	function parseEdge(o:Dynamic):Edge {
 		var edge = new Edge();
 		edge.fillStyle0 = o.fillStyle0;
 		edge.fillStyle1 = o.fillStyle1;
 		edge.strokeStyle = o.strokeStyle;
-		var arities = Utils.getArities(EdgeType);
-		edge.edges = Utils.decodeEnumArray(cast o.edges, EdgeType, arities);
+		var arities = Utils.getArities(Segment);
+		edge.edges = Utils.decodeEnumArray(cast o.edges, Segment, arities);
 		return edge;
 	}
 
 	function parseFillStyle(o:Dynamic):FillStyle {
-		var fillStyle = new FillStyle();
-		if (o.fill != null) {
-			fillStyle.fill = parseFill(o.fill);
-		}
+		var fillStyle = new FillStyle(parseFill(o.fill));
 		return fillStyle;
 	}
 
 	function parseFill(o:Dynamic):Fill {
 		var type = Type.createEnumIndex(FillType, o._type);
-		var fill:Fill = switch (type) {
+		var fill:Fill;
+		switch (type) {
 			case SOLID:
-				parseSolidFill(o);
+				var solidFill = new SolidFill();
+				solidFill.color = o.color;
+				solidFill.alpha = o.alpha;
+				fill = solidFill;
 			case GRADIENT:
-				parseGradientFill(o);
+				var gradientFill = new GradientFill();
+				gradientFill.gradientType = Type.createEnumIndex(GradientType, o.gradientType);
+				if (o.matrix != null)
+					gradientFill.matrix = parseMatrix(o.matrix);
+				gradientFill.spreadMethod = Type.createEnumIndex(SpreadMethod, o.spreadMethod);
+				gradientFill.interpolationMethod = Type.createEnumIndex(InterpolationMethod, o.interpolationMethod);
+				gradientFill.entries = parseArray(o.entries, parseGradientEntry);
+				fill = gradientFill;
 			case BITMAP:
-				parseBitmapFill(o);
+				var bitmapFill = new BitmapFill();
+				if (o.matrix != null) {
+					bitmapFill.matrix = parseMatrix(o.matrix);
+				}
+				bitmapFill.bitmapPath = o.bitmapPath;
+				fill = bitmapFill;
 			default:
 				throw "Unknown fill type: " + o._type;
 		};
-		return fill;
-	}
-
-	function parseSolidFill(o:Dynamic):SolidFill {
-		var fill = new SolidFill();
-		fill.color = o.color;
-		fill.alpha = o.alpha;
-		return fill;
-	}
-
-	function parseGradientFill(o:Dynamic):GradientFill {
-		var fill = new GradientFill();
-		fill.gradientType = Type.createEnumIndex(GradientType, o.gradientType);
-		if (o.matrix != null)
-			fill.matrix = parseMatrix(o.matrix);
-		fill.spreadMethod = Type.createEnumIndex(SpreadMethod, o.spreadMethod);
-		fill.interpolationMethod = Type.createEnumIndex(InterpolationMethod, o.interpolationMethod);
-		fill.entries = parseArray(o.entries, parseGradientEntry);
 		return fill;
 	}
 
@@ -318,15 +299,6 @@ class JSONParser {
 		entry.alpha = o.alpha;
 		entry.ratio = o.ratio;
 		return entry;
-	}
-
-	function parseBitmapFill(o:Dynamic):BitmapFill {
-		var fill = new BitmapFill();
-		if (o.matrix != null) {
-			fill.matrix = parseMatrix(o.matrix);
-		}
-		fill.bitmapPath = o.bitmapPath;
-		return fill;
 	}
 
 	function parseStrokeStyle(o:Dynamic):StrokeStyle {
@@ -345,35 +317,28 @@ class JSONParser {
 
 	function parseMedia(document:Document, o:Dynamic):Media {
 		var type = Type.createEnumIndex(MediaType, o._type);
-		var media:Media = switch (type) {
+		var media:Media;
+		switch (type) {
 			case SOUND:
-				parseSound(document, o);
+				var sound = new Sound(document);
+				sound.isMP3 = o.isMP3;
+				sound.sampleCount = o.sampleCount;
+				sound.sampleRate = o.sampleRate;
+				sound.channelCount = o.channelCount;
+				sound.bitsPerSample = o.bitsPerSample;
+				sound.dataLength = o.dataLength;
+				media = sound;
 			case BITMAP:
-				parseBitmap(document, o);
+				var bitmap = new Bitmap(document);
+				bitmap.width = o.width;
+				bitmap.height = o.height;
+				media = bitmap;
 			default:
 				throw "Unknown media type: " + o._type;
 		};
 		media.name = o.name;
 		media.href = o.href;
 		return media;
-	}
-
-	function parseSound(document:Document, o:Dynamic):Sound {
-		var sound = new Sound(document);
-		sound.isMP3 = o.isMP3;
-		sound.sampleCount = o.sampleCount;
-		sound.sampleRate = o.sampleRate;
-		sound.channelCount = o.channelCount;
-		sound.bitsPerSample = o.bitsPerSample;
-		sound.dataLength = o.dataLength;
-		return sound;
-	}
-
-	function parseBitmap(document:Document, o:Dynamic):Bitmap {
-		var bitmap = new Bitmap(document);
-		bitmap.width = o.width;
-		bitmap.height = o.height;
-		return bitmap;
 	}
 
 	function parseArray<T>(o:Dynamic, parser:Dynamic->T):Array<T> {
