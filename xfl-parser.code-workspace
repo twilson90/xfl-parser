@@ -4,10 +4,12 @@
 			"path": "."
 		},
 		{
-			"path": "../openfl"
+			"path": "../openfl",
+			"settings": {
+				"files.exclude": {
+					"**/lib/draft-api": true
+				}
+			}
 		}
-	],
-	"settings": {
-		"haxe.enableServerView": true
-	}
+	]
 }

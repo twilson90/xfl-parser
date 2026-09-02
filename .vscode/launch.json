@@ -6,12 +6,12 @@
             "type": "lime",
         },
         {
-            "name": "HashLink",
+            "name": "Recover",
             "request": "launch",
             "type": "hl",
             "cwd": "${workspaceFolder}",
             "program": "bin/main.hl",
-            "args": ["fla/test3.fla/test3.xfl"],
+            "args": ["C:\\Users\\hedge\\Downloads\\a47f3f168c1c757da32554f3d576c8c65b87393f\\wy\\wy.xfl"],
             "preLaunchTask": "build_hl",
         },
     ]

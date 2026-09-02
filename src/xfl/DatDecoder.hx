@@ -79,7 +79,8 @@ class DatDecoder {
 				var chunkSize = readUInt16LE(input);
 				if (chunkSize == 0)
 					break;
-				chunkOutput.write(input.read(chunkSize));
+				var chunk = input.read(chunkSize);
+				chunkOutput.write(chunk);
 			}
 			var compressedBytes = chunkOutput.getBytes();
 			rawData = Uncompress.run(compressedBytes);

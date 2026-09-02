@@ -64,6 +64,7 @@ class Media extends Entity {
 				return;
 			}
 		}
+		#if sys
 		if (FileSystem.exists(path)) {
 			_data = File.getBytes(path);
 			return;
@@ -72,6 +73,7 @@ class Media extends Entity {
 		if (FileSystem.exists(binDataPath)) {
 			_recover();
 		}
+		#end
 
 		if (_data == null) {
 			_data = Bytes.alloc(0);
@@ -97,27 +99,36 @@ class Media extends Entity {
 	}
 
 	public function recover() {
-		var recoverDir = Path.join([document.dir, "LIBRARY", ".recovered"]);
+		#if sys
+		if (FileSystem.exists(path))
+			return;
+
+		// var recoverDir = Path.join([document.dir, "LIBRARY", ".recovered"]);
 		var binDataPath = this.binDataPath;
 		var binDataExists = FileSystem.exists(binDataPath);
-		if (!binDataExists) {
+		if (binDataExists) {
+			trace('${name}: External file not found, recovering from binData: ' + binDataPath);
+
+			_recover();
+
+			if (_data != null) {
+				// var newName = name.split("/").pop() + "_" + Md5.encode(binDataHref) + "." + Mime.getExtension(mime);
+				// var href = newName;
+				// var recoverFilePath = Path.join([recoverDir, href]);
+				var dir = Path.directory(path);
+				if (!FileSystem.exists(dir))
+					FileSystem.createDirectory(dir);
+				File.saveBytes(path, _data);
+				// var relPath = Utils.relativePath(document.dir, recoverFilePath);
+				// if (relPath.substr(0, 3) == "../") {
+				// 	href = recoverFilePath;
+				// } else {
+				// 	href = "./" + relPath;
+				// }
+			}
+		} else {
 			trace('${name}: Bin data file "${binDataPath}" not found.');
 		}
-		trace('${name}: External file not found, recovering from binData: ' + binDataPath);
-
-		_recover();
-
-		if (_data != null) {
-			var newName = name.split("/").pop() + "_" + Md5.encode(binDataHref) + "." + Mime.getExtension(mime);
-			var href = Path.join(["./LIBRARY/.recovered", newName]);
-			var recoverFilePath = Path.join([recoverDir, href]);
-			File.saveBytes(path, _data);
-			var relPath = Utils.relativePath(document.dir, recoverFilePath);
-			if (relPath.substr(0, 3) == "../") {
-				href = recoverFilePath;
-			} else {
-				href = "./" + relPath;
-			}
-		}
+		#end
 	}
 }

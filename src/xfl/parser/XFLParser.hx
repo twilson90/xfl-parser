@@ -24,7 +24,8 @@ class XFLParser {
 
 	public function new() {}
 
-	public function parse(path:String) {
+	public function parse(path:String):Document {
+		#if sys
 		dir = Path.directory(path);
 		domDocumentPath = Path.join([dir, "DOMDocument.xml"]);
 		publishSettingsPath = Path.join([dir, "PublishSettings.xml"]);
@@ -33,7 +34,7 @@ class XFLParser {
 		var publishSettingsEl = Xml.parse(publishSettingsContent);
 		var el = new Access(publishSettingsEl.firstElement());
 		for (profile in el.nodes.flash_profile) {
-			if (profile.att.current == "true") {
+			if (profile.has.current && profile.att.current == "true") {
 				var flash = profile.node.PublishFlashProperties;
 				excludeHiddenLayers = flash.node.InvisibleLayer.innerData == "0";
 				break;
@@ -46,9 +47,13 @@ class XFLParser {
 		document = parseDocument(domEl);
 		document.path = path;
 		return document;
+		#else
+		throw "File system not supported.";
+		#end
 	}
 
 	public function recoverMedia(saveDocument:Bool = false) {
+		#if sys
 		if (domEl == null) {
 			throw "DOM not parsed.";
 		}
@@ -60,18 +65,21 @@ class XFLParser {
 
 		for (media in document.media) {
 			var mediaEl = mediaLookup.get(media.name);
-			var oldHref = media.href;
+			// var oldHref = media.href;
 			media.recover();
-			if (oldHref != media.href) {
-				mediaEl.att.sourceExternalFilepath = media.href;
-				changed = true;
-			}
+			// if (oldHref != media.href) {
+			// 	mediaEl.att.sourceExternalFilepath = media.href;
+			// 	changed = true;
+			// }
 		}
 
-		if (saveDocument && changed) {
-			File.copy(domDocumentPath, domDocumentPath + "_" + Std.string(Date.now().getTime()) + ".bak");
-			File.saveContent(domDocumentPath, domEl.x.toString());
-		}
+		// if (saveDocument && changed) {
+		// 	File.copy(domDocumentPath, domDocumentPath + "_" + Std.string(Date.now().getTime()) + ".bak");
+		// 	File.saveContent(domDocumentPath, domEl.x.toString());
+		// }
+		#else
+		throw "File system not supported.";
+		#end
 	}
 
 	function parseDocument(el:Access) {
@@ -79,7 +87,7 @@ class XFLParser {
 		document.width = Std.parseInt(el.att.width);
 		document.height = Std.parseInt(el.att.height);
 		document.frameRate = Std.parseFloat(el.att.frameRate);
-		document.guid = el.att.fileGUID;
+		document.guid = el.has.fileGUID ? el.att.fileGUID : "";
 
 		if (el.hasNode.media) {
 			for (mediaEl in el.node.media.elements) {
@@ -135,7 +143,7 @@ class XFLParser {
 		sound.sampleRate = Std.parseInt(split[0]) * 1000;
 		sound.bitsPerSample = Std.parseInt(split[1]);
 		sound.channelCount = split[2] == "stereo" ? 2 : 1;
-		sound.dataLength = Std.parseInt(el.att.dataLength);
+		sound.dataLength = el.has.dataLength ? Std.parseInt(el.att.dataLength) : 0;
 		sound.isMP3 = el.has.cacheFormat; // appears to only be an attribute for MP3s
 		sound.binDataHref = el.att.soundDataHRef;
 		return sound;
@@ -157,7 +165,14 @@ class XFLParser {
 
 	function parseSymbol(document:Document, el:Access):Symbol {
 		var symbol = new Symbol(document);
-		symbol.href = el.att.href;
+		// bizarre...
+		var parts = el.att.href.split("/");
+		for (i in 0...parts.length) {
+			parts[i] = parts[i].trim();
+		}
+		symbol.href = parts.join("/");
+
+		#if sys
 		var path = Path.join([dir, "LIBRARY", symbol.href]);
 		var content = File.getContent(path);
 		var root = new Access(Xml.parse(content).firstElement());
@@ -170,6 +185,7 @@ class XFLParser {
 			var bottom = Std.parseFloat(el.att.scaleGridBottom);
 			symbol.scale9Grid = new Rectangle(left, top, right - left, bottom - top);
 		}
+		#end
 		return symbol;
 	}
 
@@ -758,9 +774,9 @@ class XFLParser {
 
 	function parseTextField(parent:Entity, el:Access):TextField {
 		var textField = new TextField(parent);
-		textField.selectable = el.att.isSelectable == "true";
-		textField.width = Std.parseFloat(el.att.width);
-		textField.height = Std.parseFloat(el.att.height);
+		textField.selectable = el.has.isSelectable && el.att.isSelectable == "true";
+		textField.width = el.has.width ? Std.parseFloat(el.att.width) : 0.0;
+		textField.height = el.has.height ? Std.parseFloat(el.att.height) : 0.0;
 		textField.password = false;
 		textField.multiline = false;
 		textField.wrap = true;

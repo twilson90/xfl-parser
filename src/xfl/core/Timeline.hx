@@ -5,6 +5,7 @@ class Timeline extends Entity {
 	public var layers:Array<Layer> = [];
 	public var duration:Int = 0;
 	public var frames(get, never):Array<Frame>;
+	public var symbol(get, never):Symbol;
 
 	private var _layerMap:Map<Int, Layer>;
 
@@ -16,6 +17,10 @@ class Timeline extends Entity {
 			}
 		}
 		return _layerMap.get(index);
+	}
+
+	public function get_symbol():Symbol {
+		return Std.isOfType(_parent, Symbol) ? cast _parent : null;
 	}
 
 	public function get_frames():Array<Frame> {

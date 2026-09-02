@@ -5,6 +5,7 @@ import haxe.ds.StringMap;
 import haxe.io.BytesInput;
 import haxe.zip.Entry;
 import haxe.zip.Reader;
+import xfl.core.Document;
 
 using Lambda;
 
@@ -16,7 +17,8 @@ import sys.io.File;
 class ZipParser {
 	public function new() {}
 
-	public function parse(filePath:String) {
+	public function parse(filePath:String):Document {
+		#if sys
 		var bytes = File.getBytes(filePath);
 		var entries = Reader.readZip(new BytesInput(bytes));
 		var str:String = null;
@@ -35,5 +37,8 @@ class ZipParser {
 		document._zipEntryMap = map;
 		document.path = filePath;
 		return document;
+		#else
+		throw "File system not supported.";
+		#end
 	}
 }

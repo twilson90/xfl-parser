@@ -939,10 +939,12 @@ class TimelineEx extends openfl.display.Timeline {
 
 	@:noCompletion override private function __enterFrame(deltaTime:Int):Void {
 		if (__isPlaying) {
+			#if openfl_upcoming_features
 			if (__ignoreNextUpdate) {
 				__ignoreNextUpdate = false;
 				return;
 			}
+			#end
 
 			var nextFrameFloat = __advanceTime(deltaTime);
 			var nextFrame = Std.int(Math.min(Math.floor(nextFrameFloat), __totalFrames));

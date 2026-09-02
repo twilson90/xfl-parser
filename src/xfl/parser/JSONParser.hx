@@ -19,12 +19,16 @@ using Lambda;
 class JSONParser {
 	public function new() {}
 
-	public function parse(filePath:String) {
+	public function parse(filePath:String):Document {
+		#if sys
 		var bytes = File.getBytes(filePath);
 		var document:Document = null;
 		document = parseString(bytes.toString());
 		document.path = filePath;
 		return document;
+		#else
+		throw "File system not supported.";
+		#end
 	}
 
 	public function parseString(json:String):Document {

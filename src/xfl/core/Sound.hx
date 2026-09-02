@@ -1,5 +1,6 @@
 package xfl.core;
 
+import sys.FileSystem;
 import xfl.core.Types;
 import xfl.DatDecoder;
 #if sys
@@ -30,11 +31,13 @@ class Sound extends Media {
 	}
 
 	override function _recover() {
+		#if sys
 		if (_data != null)
 			return;
 		var binData = File.getBytes(binDataPath);
 		var result = DatDecoder.decodeAudio(binData, sampleRate, bitsPerSample, channelCount, sampleCount, dataLength);
 		_data = result.data;
 		_mime = isMP3 ? "audio/mpeg" : "audio/wav";
+		#end
 	}
 }

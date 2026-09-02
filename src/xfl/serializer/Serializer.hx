@@ -24,7 +24,7 @@ class Serializer {
 		var writer = new Writer(output);
 		var files = new List<Entry>();
 		for (media in document.media) {
-			if (FileSystem.exists(media.path) || media.data != null) {
+			if (media.data != null) {
 				var href = "media/" + media.nameWithExt;
 				media.href = href;
 				addZipEntry(files, href, media.data);
@@ -37,8 +37,10 @@ class Serializer {
 	}
 
 	public function exportZip(path:String) {
+		#if sys
 		var bytes = generateZip(path);
 		File.saveBytes(path, bytes);
+		#end
 	}
 
 	public function serialize():String {
@@ -46,6 +48,7 @@ class Serializer {
 	}
 
 	public function export(destDir:String) {
+		#if sys
 		FileSystem.createDirectory(destDir);
 
 		for (media in document.media) {
@@ -57,6 +60,7 @@ class Serializer {
 		}
 		var documentJson = serialize();
 		File.saveContent(Path.join([destDir, "document.json"]), documentJson);
+		#end
 	}
 
 	static function addZipEntry(files:List<Entry>, fileName:String, rawData:Bytes) {

@@ -25,17 +25,23 @@ class Bitmap extends Media {
 	}
 
 	override function _recover() {
+		#if sys
 		var bytes = File.getBytes(binDataPath);
 		if (isJPEG(bytes)) {
 			_data = bytes.sub(0, bytes.length - 16);
 			_mime = "image/jpeg";
 		} else {
-			var binData = DatDecoder.decodeImage(bytes);
-			var bmpData = PNGEncoder.encode(binData.data, binData.width, binData.height, binData.hasTransparency, 8);
-			// var bmpData = BitmapEncoder.encode(binData.data, binData.width, binData.height);
-			_data = bmpData;
-			_mime = "image/png";
+			try {
+				var binData = DatDecoder.decodeImage(bytes);
+				var bmpData = PNGEncoder.encode(binData.data, binData.width, binData.height, binData.hasTransparency, 8);
+				// var bmpData = BitmapEncoder.encode(binData.data, binData.width, binData.height);
+				_data = bmpData;
+				_mime = "image/png";
+			} catch (e) {
+				trace("Error decoding image:", binDataPath, href);
+			}
 		}
+		#end
 	}
 
 	private static function isJPEG(bytes:Bytes):Bool {
