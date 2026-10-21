@@ -1,0 +1,4 @@
+-cp src
+-main test.TestImport
+-lib serializer
+-hl bin/main.hl

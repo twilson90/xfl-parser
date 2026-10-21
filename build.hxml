@@ -1,4 +1,0 @@
--cp src
--main TestRecover
--hl bin/main.hl
-# -neko bin/main.n

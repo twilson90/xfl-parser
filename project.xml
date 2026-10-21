@@ -1,19 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <project>
 
-	<meta title="TestOpenFl" package="com.sample.TestOpenFl" version="1.0.0" company="Company Name" />
-	<app main="TestOpenFl" path="Export" file="Main" />
+	<meta title="Test" package="com.sample.Test" version="1.0.0" company="Company Name" />
+	<app main="test.TestOpenFl" path="Export" file="Main" />
 
 	<window width="1280" height="720" unless="html5" />
-	<window background="#FFFFFF" fps="60" hardware="true" vsync="true" antialiasing="4" />
+	<window background="#ffffff" fps="60" hardware="true" vsync="true" antialiasing="4" />
 	<!-- <window fps="30" /> -->
 	<!-- <window hardware="false"/> -->
 
 	<source path="src" />
 	<haxelib name="openfl" />
+	<haxelib name="serializer" />
 	<assets path="assets" />
 	<haxedef name="no-inline" />
-	<!-- <haxedef name="openfl_pool_events" /> -->
+	<haxedef name="openfl_pool_events" />
 	<haxedef name="warn-var-shadowing" />
+
+	<!-- <haxedef name="openfl_disable_gl_graphics_cache" /> -->
+	<!-- <haxedef name="openfl_disable_gl_graphics_rebuild_curves_when_scaled" /> -->
 
 </project>

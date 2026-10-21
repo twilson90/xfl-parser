@@ -10,3 +10,14 @@
 [ ] convert graphics to graphics mesh?
 
 [ ] reusable Graphics? shared across multiple shapes / sprites? seems dumb that whenever we create a sprite of the same graphics everything is duplicated, twice memory footprint, and buffers built from scratch each time.
+
+
+
+
+
+
+
+
+[ ] exportAsBitmap should export symbol as bitmap and store it in cache
+[ ] filters.copy() we should copy each individual filter
+	maybe have a Utils.copy() which handles all this stuff, arrays etc. calls copy on each individual item.

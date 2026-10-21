@@ -3,8 +3,9 @@ package xfl;
 import haxe.io.Bytes;
 #if sys
 import sys.io.File;
+#end
 
-#endifclass BitmapEncoder {
+class BitmapEncoder {
 	public static function encode(pixels:Bytes, width:Int, height:Int):Bytes {
 		var inputBytesPerPixel = 4;
 		var inputStride = width * inputBytesPerPixel;

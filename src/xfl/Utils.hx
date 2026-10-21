@@ -2,21 +2,34 @@ package xfl;
 
 import haxe.crypto.Md5;
 import haxe.io.Path;
+import haxe.io.Bytes;
 import haxe.ds.StringMap;
-import haxe.macro.Context;
-import haxe.macro.Expr;
-import haxe.macro.Type;
-import xfl.core.Types;
-import xfl.core.Rectangle;
-import xfl.core.Point;
+import xfl.XFLDocument;
 
 using StringTools;
 
 class Utils {
+	private static var fixHrefRegEx = ~/\s*\/\s*/g;
+	private static var xmlExtRegEx = ~/\.xml$/i;
+
+	public static function fixHref(href:String):String {
+		return fixHrefRegEx.replace(href, "/");
+	}
+
+	public static function nameFromHref(href:String, removeExt:Bool = false):String {
+		return xmlExtRegEx.replace(href, "");
+	}
+
 	public static function hexStringToInt(color:String):Int {
 		if (color.substr(0, 1) == "#")
 			color = color.substr(1);
 		return Std.parseInt("0x" + color);
+	}
+
+	public static function hexStringToIntWithAlpha(color:String, alpha:Float):Int {
+		if (color.substr(0, 1) == "#")
+			color = color.substr(1);
+		return (Std.int(alpha * 255) << 24) | (Std.parseInt("0x" + color) & 0x00FFFFFF);
 	}
 
 	public static inline function assert(condition:Bool, ?message:String):Void {
@@ -25,7 +38,12 @@ class Utils {
 		}
 	}
 
-	static public function parseXflTwips1(str:String):Float {
+	public static function removeExt(path:String):String {
+		var dot = path.lastIndexOf(".");
+		return dot > path.lastIndexOf("/") ? path.substr(0, dot) : path;
+	}
+
+	static public function parseXFLTwips1(str:String):Float {
 		if (str.charCodeAt(0) == "#".code) {
 			str = str.substr(1);
 			var parts = str.split(".");
@@ -39,7 +57,7 @@ class Utils {
 		}
 	}
 
-	public static function parseXflTwips2(str:String):Float {
+	public static function parseXFLTwips2(str:String):Float {
 		if (str.charCodeAt(0) == "#".code) {
 			var hex = str.substr(1);
 			var parts = hex.split(".");
@@ -104,7 +122,7 @@ class Utils {
 		return map;
 	}
 
-	public static function evaluateBezier(x:Float, points:Array<Point>):Float {
+	public static function evaluateBezier(x:Float, points:Array<PointLike>):Float {
 		if (points == null || points.length < 4)
 			return x;
 
@@ -118,7 +136,7 @@ class Utils {
 			var p3 = points[idx + 3];
 
 			if (x >= p0.x && x <= p3.x) {
-				return evalCubicBezier(x, p0, p1, p2, p3);
+				return _evalCubicBezier(x, p0, p1, p2, p3);
 			}
 		}
 
@@ -128,27 +146,27 @@ class Utils {
 		return points[len - 1].y;
 	}
 
-	static inline function bezier(a:Float, b:Float, c:Float, d:Float, t:Float):Float {
+	private static inline function _bezier(a:Float, b:Float, c:Float, d:Float, t:Float):Float {
 		var mt = 1 - t;
 		return mt * mt * mt * a + 3 * mt * mt * t * b + 3 * mt * t * t * c + t * t * t * d;
 	}
 
-	static inline function bezierDerivative(a:Float, b:Float, c:Float, d:Float, t:Float):Float {
+	private static inline function _bezierDerivative(a:Float, b:Float, c:Float, d:Float, t:Float):Float {
 		var mt = 1 - t;
 		return 3 * mt * mt * (b - a) + 6 * mt * t * (c - b) + 3 * t * t * (d - c);
 	}
 
-	static inline function evalCubicBezier(x:Float, p0:Point, p1:Point, p2:Point, p3:Point):Float {
-		var t = solveT(x, p0.x, p1.x, p2.x, p3.x);
-		return bezier(p0.y, p1.y, p2.y, p3.y, t);
+	private static inline function _evalCubicBezier(x:Float, p0:PointLike, p1:PointLike, p2:PointLike, p3:PointLike):Float {
+		var t = _solveT(x, p0.x, p1.x, p2.x, p3.x);
+		return _bezier(p0.y, p1.y, p2.y, p3.y, t);
 	}
 
-	static function solveT(x:Float, x0:Float, x1:Float, x2:Float, x3:Float, iterations:Int = 5):Float {
+	private static function _solveT(x:Float, x0:Float, x1:Float, x2:Float, x3:Float, iterations:Int = 5):Float {
 		var t = x; // good initial guess for normalized curves
 
 		for (i in 0...iterations) {
-			var currentX = bezier(x0, x1, x2, x3, t);
-			var dx = bezierDerivative(x0, x1, x2, x3, t);
+			var currentX = _bezier(x0, x1, x2, x3, t);
+			var dx = _bezierDerivative(x0, x1, x2, x3, t);
 
 			if (Math.abs(dx) < 1e-6)
 				break;
@@ -171,65 +189,6 @@ class Utils {
 			result[cast key] = map.get(key);
 		}
 		return result;
-	}
-
-	public static function encodeEnumArray(arr:Array<EnumValue>):Array<Dynamic> {
-		var out:Array<Dynamic> = [];
-		for (e in arr) {
-			var args = Type.enumParameters(e);
-			out.push(Type.enumIndex(e));
-			for (a in args) {
-				out.push(a);
-			}
-		}
-		return out;
-	}
-
-	public static function decodeEnumArray<T>(arr:Array<Dynamic>, type:Enum<T>, numParams:Array<Int>):Array<T> {
-		var out:Array<T> = [];
-		var i = 0;
-		while (i < arr.length) {
-			var index:Int = arr[i++];
-			var argCount = numParams[index];
-			var args = [];
-			for (j in 0...argCount) {
-				args.push(arr[i++]);
-			}
-			out.push(Type.createEnumIndex(cast type, index, args));
-		}
-		return out;
-	}
-
-	public static macro function getArities(t:Expr):ExprOf<Array<Int>> {
-		var typePath = switch (t.expr) {
-			case EConst(CIdent(name)):
-				name;
-
-			case EField(_, _):
-				haxe.macro.ExprTools.toString(t);
-
-			case _:
-				haxe.macro.ExprTools.toString(t);
-		}
-
-		var resolved = Context.getType(typePath);
-
-		var e = switch (resolved) {
-			case TEnum(e, _): e.get();
-			default: Context.error("Expected enum type: " + typePath, t.pos);
-		};
-
-		var arities = [
-			for (c in e.constructs)
-				switch (c.type) {
-					case TFun(args, _):
-						args.length;
-					case _:
-						0;
-				}
-		];
-
-		return macro $v{arities};
 	}
 
 	public static function positiveMod(v:Float, m:Float):Float {
@@ -259,7 +218,7 @@ class Utils {
 		return "#" + StringTools.hex((r << 16) | (g << 8) | b, 6);
 	}
 
-	public static function lerpRotation(start:Float, end:Float, t:Float, dir:TweenRotation, numRotations:Int):Float {
+	public static function lerpRotation(start:Float, end:Float, t:Float, dir:XFLTweenRotation, numRotations:Int):Float {
 		if (dir == NONE)
 			return start;
 
@@ -288,10 +247,6 @@ class Utils {
 		}
 
 		return positiveMod(rotation, TWO_PI);
-	}
-
-	public static function hash(ob:Dynamic):String {
-		return Md5.encode(JSON2.serialize(ob));
 	}
 
 	public static function zip<T>(a:Array<T>, b:Array<T>):Array<T> {
@@ -324,7 +279,7 @@ class Utils {
 		return u * u * p0 + 2 * u * t * p1 + t * t * p2;
 	}
 
-	public static function curveBounds(x0:Float, y0:Float, x1:Float, y1:Float, x2:Float, y2:Float, result:Rectangle) {
+	public static function curveBounds(x0:Float, y0:Float, x1:Float, y1:Float, x2:Float, y2:Float, result:XFLRectangle) {
 		result.expand(x0, y0);
 		result.expand(x2, y2);
 		var tx = quadExtreme(x0, x1, x2);
@@ -374,6 +329,10 @@ class Utils {
 
 		return recursiveLen(x0, y0, x01, y01, x012, y012, depth - 1) + recursiveLen(x012, y012, x12, y12, x2, y2, depth - 1);
 	}
+
+	public static function isJPEG(bytes:Bytes):Bool {
+		return bytes.length >= 3 && bytes.get(0) == 0xFF && bytes.get(1) == 0xD8 && bytes.get(2) == 0xFF && bytes.get(3) == 0xE0;
+	}
 }
 
-typedef Point = {x:Float, y:Float};
+typedef PointLike = {x:Float, y:Float};

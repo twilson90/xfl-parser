@@ -1,7 +1,9 @@
 package xfl.factory;
 
-import haxe.ds.StringMap;
-import openfl.Lib;
+import lime.graphics.Image;
+import haxe.io.Bytes;
+import haxe.zip.Compress;
+import haxe.zip.Uncompress;
 import openfl.display.Bitmap;
 import openfl.display.BitmapData;
 import openfl.display.CapsStyle;
@@ -17,9 +19,18 @@ import openfl.display.Scene;
 import openfl.display.Shape;
 import openfl.display.SimpleButton;
 import openfl.display.SpreadMethod;
+import openfl.display.VariablePointWidth;
+import openfl.display.VariablePointWidthMarker;
 import openfl.display.Sprite;
+import openfl.display.BlendMode;
+import openfl.display._internal.Context3DFill;
 import openfl.display._internal.Context3DGraphics;
+import openfl.display._internal.Context3DGraphicsBuffer;
 import openfl.display._internal.IBitmapDrawableType;
+import openfl.display._internal.DrawCommandBuffer;
+import openfl.utils._internal.FastHash;
+import openfl.utils._internal.Float32Array;
+import openfl.utils._internal.IndexArray;
 import openfl.filters.BevelFilter;
 import openfl.filters.BitmapFilter;
 import openfl.filters.BlurFilter;
@@ -31,21 +42,78 @@ import openfl.geom.Point;
 import openfl.geom.Rectangle;
 import openfl.text.TextField;
 import openfl.text.TextFormat;
+import serializer.Serializer;
+import xfl.XFLDocument;
+import openfl.utils.ByteArray;
 
 using StringTools;
 
-@:access(openfl.geom.ColorTransform)
+typedef OpenFlFactorySettings = {
+	?frameRate:Float,
+	?adjustFrameRate:Bool,
+	?resolveBitmap:(XFLBitmap) -> Dynamic,
+}
+
+typedef CacheShapesOptions = {
+	?lods:Array<Float>,
+	?onProgress:(Int, Int, XFLShape) -> Void
+}
+
+typedef BundleOptions = {
+	?compression:Int,
+	?onProgress:(Int, Int) -> Void
+}
+
+typedef SymbolMeta = {
+	var id:Int;
+	var name:String;
+	var ?baseClass:String;
+	var ?packet:Int;
+	var ?compressed:Bool;
+}
+
+typedef BitmapMeta = {
+	var id:Int;
+	var name:String;
+	var width:Int;
+	var height:Int;
+}
+
+@:access(openfl.utils._internal.IndexArray)
+@:access(openfl.utils._internal.IIndexArray)
+@:access(openfl.utils.ByteArrayData)
+@:access(openfl.display._internal.Context3DGraphicsBuffer)
 @:access(openfl.display.DisplayObject)
+@:access(openfl.display.Graphics)
+@:access(openfl.display.BitmapData)
 @:access(openfl.text.Font)
 @:access(openfl.geom.Matrix)
+@:access(openfl.geom.Rectangle)
+@:access(openfl.geom.ColorTransform)
+@:access(xfl.factory.IXFLElementDisplayObject)
+@:access(xfl.XFLDocument)
 class OpenFlFactory {
-	public var document:xfl.core.Document;
-	public var excludeHiddenLayers:Bool = true;
-	public var createHandlers:Array<(DisplayObject, IBitmapDrawableType) -> DisplayObject> = [];
-	public var bitmapCache:StringMap<BitmapData> = new StringMap<BitmapData>();
-	public var adjustFrameRate:Bool = false;
+	public var preCreateHandlers:Map<XFLElementType, (XFLElement) -> DisplayObject> = new Map();
+	public var postCreateHandlers:Map<IBitmapDrawableType, (DisplayObject) -> DisplayObject> = new Map();
+	public var symbolMetas:Map<Int, SymbolMeta> = null; // packed only
+	public var bitmapMetas:Map<Int, BitmapMeta> = null; // packed only
 
-	private var shapeCache:Map<xfl.core.Shape, Graphics> = new Map<xfl.core.Shape, Graphics>();
+	// -------------------------------------------------------------------
+	// Source. Exactly one mode is active.
+	// -------------------------------------------------------------------
+	private var _document:XFLDocument; // live, or a fresh shell in packed mode
+	private var _packets:Array<Bytes> = null; // packed only
+	private var _symbolNameIndex:Map<String, Int> = null; // packed only
+	private var _bitmapNameIndex:Map<String, Int> = null; // packed only
+
+	// -------------------------------------------------------------------
+	// Runtime
+	// -------------------------------------------------------------------
+	private var _serializerOptions:SerializerOptions;
+	private var _bitmapCache:Map<XFLBitmap, BitmapData> = new Map();
+	private var _bitmapIdLookup:Map<BitmapData, Int> = new Map();
+	private var _caching:Bool = false;
+	private var _settings:OpenFlFactorySettings;
 
 	static private var tempMatrix:Matrix = new Matrix();
 	static private var tempColorTransform:ColorTransform = new ColorTransform();
@@ -54,29 +122,220 @@ class OpenFlFactory {
 	static private var emptyFilterArray:Array<BitmapFilter> = [];
 	static private var colorRegExPattern = ~/color/i;
 
-	public function new(document:xfl.core.Document, ?settings:OpenFlFactorySettings) {
-		this.document = document;
-		if (settings == null)
-			settings = {};
-		if (settings.adjustFrameRate == true)
-			adjustFrameRate = true;
+	public function new(?document:XFLDocument, ?settings:OpenFlFactorySettings) {
+		var packed = (document == null);
+		this._document = packed ? new XFLDocument() : document;
+
+		if (packed) {
+			_packets = null;
+			symbolMetas = new Map();
+			bitmapMetas = new Map();
+			_symbolNameIndex = new Map();
+			_bitmapNameIndex = new Map();
+		}
+
+		_settings = settings = {
+			frameRate: settings?.frameRate ?? _document.frameRate ?? 30,
+			adjustFrameRate: settings?.adjustFrameRate ?? false,
+			resolveBitmap: settings?.resolveBitmap,
+		};
+
+		if (packed) {
+			_ensureSerializerOptions();
+		}
+		if (settings.resolveBitmap != null) {
+			_document.resolveBitmap = settings.resolveBitmap;
+		}
 	}
 
-	public function bundle() {
-		var bundler = new Bundler(this);
-		bundler.bundle();
+	public static function fromBytes(bytes:Bytes, ?settings:OpenFlFactorySettings):OpenFlFactory {
+		var factory = new OpenFlFactory(null, settings);
+		factory._loadFromBytes(bytes);
+		return factory;
 	}
 
-	public function createScene(name:String = null):MovieClip2 {
-		var movieClip = new MovieClip2();
-		var xflTimeline = name == null ? document.timeline : document.getTimeline(name);
-		var timeline = new Timeline2(this, xflTimeline);
-		movieClip.attachTimeline(timeline);
-		return movieClip;
+	private function _loadFromBytes(bytes:Bytes):Void {
+		var magic = bytes.getString(0, 3);
+		if (magic != "XFL")
+			throw "Invalid XFL bytes";
+		var s = new DeserializerImpl(bytes, 3, _serializerOptions);
+		_document.frameRate = s.readValue();
+		symbolMetas = s.readValue();
+		bitmapMetas = s.readValue();
+		_packets = s.readValue();
+		for (meta in symbolMetas)
+			_symbolNameIndex.set(meta.name, meta.id);
+		for (meta in bitmapMetas)
+			_bitmapNameIndex.set(meta.name, meta.id);
 	}
 
-	public function createButton(name:String):SimpleButton {
-		var xflSymbol = document.getSymbol(name);
+	public function preloadAll():Void {
+		if (_packets == null)
+			return;
+		for (id in symbolMetas.keys())
+			getSymbolById(id);
+		for (id in bitmapMetas.keys())
+			getBitmapById(id);
+	}
+
+	// =========================================================================
+	// BAKE
+	// =========================================================================
+
+	public function bake(?opts:BundleOptions):Bytes {
+		// Make sure every bitmap is resolved so _bitmapIdLookup is complete.
+		for (bitmap in _getAllBitmaps())
+			_getBitmapData(bitmap);
+
+		_ensureSerializerOptions();
+
+		var compression = opts?.compression;
+		var onProgress = opts?.onProgress;
+
+		var symbolMetas:Map<Int, SymbolMeta> = new Map();
+		var bitmapMetas:Map<Int, BitmapMeta> = new Map();
+		var packets:Array<Bytes> = [];
+
+		var symbols = _getAllSymbols();
+		var bitmaps = _getAllBitmaps();
+		var total = symbols.length + bitmaps.length;
+		var i = 0;
+		var offset = 0;
+
+		for (symbol in symbols) {
+			var bytes = Serializer.serialize(symbol, _serializerOptions);
+			var isCompressed = (compression == null || compression <= 0);
+			var compressedBytes = isCompressed ? bytes : Compress.run(bytes, compression);
+			symbolMetas.set(symbol.id, {
+				id: symbol.id,
+				name: symbol.name,
+				baseClass: symbol.linkageBaseClassName,
+				packet: offset++,
+				compressed: isCompressed,
+			});
+			packets.push(compressedBytes);
+			i++;
+			if (onProgress != null)
+				onProgress(i, total);
+		}
+
+		for (bitmap in bitmaps) {
+			bitmapMetas.set(bitmap.id, {
+				id: bitmap.id,
+				name: bitmap.name,
+				width: bitmap.width,
+				height: bitmap.height,
+			});
+			i++;
+			if (onProgress != null)
+				onProgress(i, total);
+		}
+
+		var s = new SerializerImpl(_serializerOptions);
+		s.raw.writeString("XFL");
+		s.writeValue(_document.frameRate);
+		s.writeValue(symbolMetas);
+		s.writeValue(bitmapMetas);
+		s.writeValue(packets);
+		return s.serialize();
+	}
+
+	// =========================================================================
+	// SHAPE CACHING
+	// =========================================================================
+
+	public function cacheShapes(?opts:CacheShapesOptions) {
+		var lods = opts?.lods ?? [1.0];
+		var onProgress = opts?.onProgress;
+
+		_caching = true;
+		var i = 0;
+		_getAllSymbols();
+		var shapes = _document.getAllShapes();
+		var total = shapes.length;
+		for (xflShape in shapes) {
+			var shape:Shape = cast _createDisplayObjectFromXFLElement(xflShape);
+			xflShape.buffer = new ShapeBuffer(shape.graphics, lods);
+			i++;
+			if (onProgress != null)
+				onProgress(i, total, xflShape);
+		}
+		_caching = false;
+	}
+
+	// =========================================================================
+	// SOURCE ACCESSORS — dispatch on live vs packed
+	// =========================================================================
+
+	public function getSymbolById(id:Int):XFLSymbol {
+		if (_packets == null)
+			return _document.getSymbolById(id);
+		var cached = _document.symbols.getById(id);
+		if (cached != null)
+			return cached;
+		var meta = symbolMetas.get(id);
+		if (meta == null)
+			return null;
+		_ensureSerializerOptions();
+		var packetBytes = _packets[meta.packet];
+		var bytes = meta.compressed ? packetBytes : Uncompress.run(packetBytes);
+		var symbol:XFLSymbol = Serializer.deserialize(bytes, _serializerOptions);
+		_document.symbols.add(symbol);
+		_document._finalizeSymbol(symbol);
+		return symbol;
+	}
+
+	public function getSymbolByName(name:String):XFLSymbol {
+		if (_packets == null)
+			return _document.getSymbolByName(name);
+		var id = _symbolNameIndex.get(name);
+		return id != null ? getSymbolById(id) : null;
+	}
+
+	public function getBitmapById(id:Int):XFLBitmap {
+		if (_packets == null)
+			return _document.getBitmapById(id);
+		var cached = _document.bitmaps.getById(id);
+		if (cached != null)
+			return cached;
+		var meta = bitmapMetas.get(id);
+		if (meta == null)
+			return null;
+		var bitmap = new XFLBitmap();
+		bitmap.id = id;
+		bitmap.name = meta.name;
+		bitmap.width = meta.width;
+		bitmap.height = meta.height;
+		_document.bitmaps.add(bitmap);
+		_document._finalizeBitmap(bitmap);
+		return bitmap;
+	}
+
+	public function getBitmapByName(name:String):XFLBitmap {
+		if (_packets == null)
+			return _document.getBitmapByName(name);
+		var id = _bitmapNameIndex.get(name);
+		return id != null ? getBitmapById(id) : null;
+	}
+
+	private function _getAllSymbols():Array<XFLSymbol> {
+		if (_packets == null)
+			return [for (s in _document.symbols) s];
+		return [for (id in symbolMetas.keys()) getSymbolById(id)];
+	}
+
+	private function _getAllBitmaps():Array<XFLBitmap> {
+		if (_packets == null)
+			return [for (b in _document.bitmaps) b];
+		return [for (id in bitmapMetas.keys()) getBitmapById(id)];
+	}
+
+	// =========================================================================
+	// Public creators
+	// =========================================================================
+
+	public function createButton(name:String):SimpleButton2 {
+		var xflSymbol = getSymbolByName(name);
 		var upState:DisplayObject = null;
 		var overState:DisplayObject = null;
 		var downState:DisplayObject = null;
@@ -85,7 +344,7 @@ class OpenFlFactory {
 			var frameSprite = new Sprite();
 			var elements = xflSymbol.timeline.getElements(i);
 			for (element in elements) {
-				frameSprite.addChild(createDisplayObjectFromElement(element));
+				frameSprite.addChild(_createDisplayObjectFromXFLElement(element));
 			}
 			switch (i) {
 				case 0:
@@ -99,34 +358,35 @@ class OpenFlFactory {
 				default:
 			}
 		}
-		var button = new SimpleButton(upState, overState, downState, hitTestState);
+		var button = new SimpleButton2(upState, overState, downState, hitTestState);
+		button.__xflDefinition = xflSymbol;
 		return button;
 	}
 
 	public function createMovieClip(name:String):MovieClip2 {
 		var movieClip = new MovieClip2();
-		var xflSymbol = document.getSymbol(name);
+		var xflSymbol = getSymbolByName(name);
 		var timeline = new Timeline2(this, xflSymbol.timeline);
-		// timeline.speed = adjustFrameRate ? document.frameRate / Lib.current.stage.frameRate : 1;
 		movieClip.attachTimeline(timeline);
+		movieClip.__xflDefinition = xflSymbol;
 		return movieClip;
 	}
 
-	public function createSprite(name:String):Sprite {
-		var sprite = new Sprite();
-		var xflSymbol = document.getSymbol(name);
+	public function createSprite(name:String):Sprite2 {
+		var sprite = new Sprite2();
+		var xflSymbol = getSymbolByName(name);
 		var timeline = new Timeline2(this, xflSymbol.timeline);
 		timeline.initializeSprite(sprite);
+		sprite.__xflDefinition = xflSymbol;
 		return sprite;
 	}
 
-	public function createGraphic(name:String, firstFrame:Int = 0, lastFrame:Int = -1, loop:xfl.core.Types.SymbolLoop = LOOP) {
+	public function createGraphic(name:String, firstFrame:Int = 0, lastFrame:Int = -1, loop:XFLSymbolLoop = LOOP):MovieClip2 {
 		var movieClip = new MovieClip2();
-		var xflSymbol = document.getSymbol(name);
+		var xflSymbol = getSymbolByName(name);
 		var timeline = new Timeline2(this, xflSymbol.timeline);
-		if (loop == SINGLE_FRAME) {
+		if (loop == SINGLE_FRAME)
 			lastFrame = firstFrame;
-		}
 		timeline.startFrame = firstFrame;
 		timeline.endFrame = lastFrame;
 		timeline.loopMode = switch (loop) {
@@ -136,231 +396,257 @@ class OpenFlFactory {
 			case PLAY_ONCE_REVERSE: PLAY_ONCE_REVERSE;
 			default: LOOP;
 		};
-
 		movieClip.attachTimeline(timeline);
+		movieClip.__xflDefinition = xflSymbol;
 		return movieClip;
 	}
 
 	public function createBitmap(name:String):Bitmap {
-		var xflBitmap = document.getBitmap(name);
-		var bitmap = new Bitmap(getBitmapData(xflBitmap));
+		var xflBitmap = getBitmapByName(name);
+		var bitmap = new Bitmap2(_getBitmapData(xflBitmap));
+		bitmap.__xflDefinition = xflBitmap;
 		return bitmap;
 	}
 
-	public function createDisplayObjectFromElement(element:xfl.core.Element):DisplayObject {
+	// =========================================================================
+	// Element construction
+	// =========================================================================
+
+	private function _createDisplayObjectFromXFLElement(element:XFLElement):DisplayObject {
 		var curr:DisplayObject = null;
-		switch (element._type) {
-			case SYMBOL_INSTANCE:
-				var xflSymbolInstance:xfl.core.SymbolInstance = cast element;
-				var xflSymbol = xflSymbolInstance.symbol;
-				switch (xflSymbolInstance.symbolType) {
-					case MOVIE_CLIP:
-						curr = createMovieClip(xflSymbol.name);
-					case GRAPHIC:
-						curr = createGraphic(xflSymbol.name, xflSymbolInstance.firstFrame, xflSymbolInstance.lastFrame, xflSymbolInstance.loop);
-					case BUTTON:
-						curr = createButton(xflSymbol.name);
-				}
-				if (xflSymbol.scale9Grid != null) {
-					curr.scale9Grid = xflRectToOpenFlRect(xflSymbol.scale9Grid, tempRect);
-				}
-			case BITMAP_INSTANCE:
-				var xflBitmapInstance:xfl.core.BitmapInstance = cast element;
-				var bitmapData = getBitmapData(xflBitmapInstance.bitmap);
-				var bitmap = new Bitmap(bitmapData);
-				curr = bitmap;
-			case GROUP:
-				var xflGroup:xfl.core.Group = cast element;
-				var sprite = new Group();
-				for (e in xflGroup.elements) {
-					sprite.addChild(createDisplayObjectFromElement(e));
-				}
-				curr = sprite;
-			case SHAPE:
-				var shapeElement:xfl.core.Shape = cast element;
-				var shape = new Shape();
-				var g = shape.graphics;
-
-				for (i in 0...shapeElement.fillStyles.length) {
-					var fillStyle = shapeElement.fillStyles[i];
-					var fill = fillStyle.fill;
-					switch (fill._type) {
-						case SOLID:
-							var solid:xfl.core.SolidFill = cast fill;
-							g.beginFill(Utils.hexStringToInt(solid.color), solid.alpha);
-						case GRADIENT:
-							var gradient:xfl.core.GradientFill = cast fill;
-							var gradientType:GradientType = switch (gradient.gradientType) {
-								case RADIAL: RADIAL;
-								default: LINEAR;
-							};
-							var spreadMethod:SpreadMethod = switch (gradient.spreadMethod) {
-								case REFLECT: REFLECT;
-								case REPEAT: REPEAT;
-								default: PAD;
-							};
-							var interpolationMethod:InterpolationMethod = switch (gradient.interpolationMethod) {
-								case LINEAR_RGB: LINEAR_RGB;
-								default: RGB;
-							};
-							var matrix = xflMatrixToOpenFlMatrix(gradient.matrix, tempMatrix);
-							var colors = gradient.entries.map((e) -> Utils.hexStringToInt(e.color));
-							var alphas = gradient.entries.map((e) -> e.alpha);
-							var ratios = gradient.entries.map((e) -> Std.int(e.ratio * 255));
-							g.beginGradientFill(gradientType, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
-						case BITMAP:
-							var bitmap:xfl.core.BitmapFill = cast fill;
-							var bitmapData = getBitmapData(document.getBitmap(bitmap.bitmapPath));
-							var matrix = xflMatrixToOpenFlMatrix(bitmap.matrix, tempMatrix);
-							g.beginBitmapFill(bitmapData, matrix, true, false);
-						default:
+		var handler1 = preCreateHandlers.get(element.type);
+		if (handler1 != null)
+			curr = handler1(element);
+		if (curr == null) {
+			switch (element.type) {
+				case SYMBOL:
+					var xflSymbolInstance:XFLSymbolInstance = cast element;
+					var xflSymbol = getSymbolById(xflSymbolInstance.symbolId);
+					switch (xflSymbolInstance.symbolType) {
+						case MOVIE_CLIP:
+							curr = createMovieClip(xflSymbol.name);
+						case GRAPHIC:
+							curr = createGraphic(xflSymbol.name, xflSymbolInstance.firstFrame, xflSymbolInstance.lastFrame, xflSymbolInstance.loop);
+						case BUTTON:
+							curr = createButton(xflSymbol.name);
 					}
-					var contours = shapeElement.graph.getFillContours(i);
-					for (contour in contours) {
-						drawContour(g, contour);
+					if (xflSymbol.scale9Grid != null)
+						curr.scale9Grid = _xflRectToOpenFlRect(xflSymbol.scale9Grid, tempRect);
+					if (xflSymbolInstance.exportAsBitmap) {
+						if (element.bitmap == null) {
+							var m = Matrix.__pool.get();
+							var r = Rectangle.__pool.get();
+							curr.__getBounds(r, m);
+							var bd = new BitmapData(Math.ceil(r.width), Math.ceil(r.height), true, 0);
+							m.tx = -r.x;
+							m.ty = -r.y;
+							bd.draw(curr, m);
+							element.bitmap = new ExportBitmap(bd, r.x, r.y);
+							Matrix.__pool.release(m);
+							Rectangle.__pool.release(r);
+						}
+						var eb:ExportBitmap = element.bitmap;
+						var spr = new Sprite2();
+						var bitmap = new Bitmap(eb.bitmap);
+						bitmap.x = eb.x;
+						bitmap.y = eb.y;
+						spr.addChild(bitmap);
+						curr = spr;
 					}
-					g.endFill();
-				}
+				case BITMAP:
+					var xflBitmapInstance:XFLBitmapInstance = cast element;
+					var xflBitmap = getBitmapById(xflBitmapInstance.bitmapId);
+					var bitmap = new Bitmap2(_getBitmapData(xflBitmap));
+					bitmap.smoothing = xflBitmap.allowSmoothing;
+					curr = bitmap;
+				case GROUP:
+					var xflGroup:XFLGroup = cast element;
+					var group = new Group();
+					for (e in xflGroup.elements)
+						group.addChild(_createDisplayObjectFromXFLElement(e));
+					curr = group;
+				case SHAPE:
+					var xflShape:XFLShape = cast element;
+					var shape = new Shape2();
+					var g = shape.graphics;
 
-				for (i in 0...shapeElement.strokeStyles.length) {
-					var strokeStyle = shapeElement.strokeStyles[i];
-					var fillStyle = strokeStyle.fillStyle;
-					var fill = fillStyle.fill;
-					var scaleMode:LineScaleMode = switch (strokeStyle.scaleMode) {
-						case NONE: NONE;
-						case NORMAL: NORMAL;
-						case HORIZONTAL: HORIZONTAL;
-						case VERTICAL: VERTICAL;
-					};
-					var caps:CapsStyle = switch (strokeStyle.caps) {
-						case NONE: NONE;
-						case ROUND: ROUND;
-						case SQUARE: SQUARE;
-					};
-					var joints:JointStyle = switch (strokeStyle.joints) {
-						case MITER: MITER;
-						case ROUND: ROUND;
-						case BEVEL: BEVEL;
-					};
+					if (!_caching && xflShape.buffer != null) {
+						var buffer:ShapeBuffer = xflShape.buffer;
+						g.__cachedBuffer = buffer.cachedBuffer;
+						g.__commands = buffer.commands;
+					} else {
+						if (xflShape.fillStyles != null) {
+							if (xflShape.winding == NON_ZERO)
+								g.setWinding(NON_ZERO);
+							for (i in 0...xflShape.fillStyles.length) {
+								var fillStyle = xflShape.fillStyles[i];
+								var fill = fillStyle.fill;
+								switch (fill.type) {
+									case SOLID:
+										var solid:XFLSolidFill = cast fill;
+										g.beginFill(Utils.hexStringToInt(solid.color), solid.alpha);
+									case GRADIENT:
+										var gradientFill:XFLGradientFill = cast fill;
+										var gradientType:GradientType = switch (gradientFill.gradientType) {
+											case RADIAL: RADIAL;
+											default: LINEAR;
+										};
+										var spreadMethod:SpreadMethod = switch (gradientFill.spreadMethod) {
+											case REFLECT: REFLECT;
+											case REPEAT: REPEAT;
+											default: PAD;
+										};
+										var interpolationMethod:InterpolationMethod = switch (gradientFill.interpolationMethod) {
+											case LINEAR_RGB: LINEAR_RGB;
+											default: RGB;
+										};
+										var matrix = _xflMatrixToOpenFlMatrix(gradientFill.matrix, tempMatrix);
+										var colors = gradientFill.colors.map((c) -> Utils.hexStringToInt(c));
+										var alphas = gradientFill.alphas;
+										var ratios = gradientFill.ratios.map((r) -> Std.int(r * 255));
+										g.beginGradientFill(gradientType, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
+									case BITMAP:
+										var xflBitmapFill:XFLBitmapFill = cast fill;
+										var xflBitmap = getBitmapById(xflBitmapFill.bitmapId);
+										var bitmapData = _getBitmapData(xflBitmap);
+										var matrix = _xflMatrixToOpenFlMatrix(xflBitmapFill.matrix, tempMatrix);
+										g.beginBitmapFill(bitmapData, matrix, true, xflBitmap.allowSmoothing);
+									default:
+								}
+								var contours = xflShape.graph.getFillContours(i);
+								for (contour in contours)
+									_drawContour(g, contour.segments);
+								g.endFill();
+							}
+						}
 
-					g.moveTo(0, 0);
-					switch (fill._type) {
-						case SOLID:
-							var solidFill:xfl.core.SolidFill = cast fill;
-							g.lineStyle(strokeStyle.weight, Utils.hexStringToInt(solidFill.color), solidFill.alpha, true, scaleMode, caps, joints,
-								strokeStyle.miterLimit);
-						case GRADIENT:
-							var gradientFill:xfl.core.GradientFill = cast fill;
-							g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit);
-							var gradientType:GradientType = switch (gradientFill.gradientType) {
-								case LINEAR: LINEAR;
-								case RADIAL: RADIAL;
-							};
-							var spreadMethod:SpreadMethod = switch (gradientFill.spreadMethod) {
-								case PAD: PAD;
-								case REFLECT: REFLECT;
-								case REPEAT: REPEAT;
-							};
-							var interpolationMethod:InterpolationMethod = switch (gradientFill.interpolationMethod) {
-								case LINEAR_RGB: LINEAR_RGB;
-								case RGB: RGB;
-							};
-							var colors = gradientFill.entries.map((e) -> Utils.hexStringToInt(e.color));
-							var alphas = gradientFill.entries.map((e) -> e.alpha);
-							var ratios = gradientFill.entries.map((e) -> Std.int(e.ratio * 255));
-							var matrix = xflMatrixToOpenFlMatrix(gradientFill.matrix, new Matrix());
-							g.lineGradientStyle(gradientType, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
-						case BITMAP:
-							var bitmapFill:xfl.core.BitmapFill = cast fill;
-							var bitmapData = getBitmapData(document.getBitmap(bitmapFill.bitmapPath));
-							var matrix = xflMatrixToOpenFlMatrix(bitmapFill.matrix, new Matrix());
-							g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit);
-							g.lineBitmapStyle(bitmapData, matrix, true, true);
-						default:
-					}
-					for (edge in shapeElement.edges) {
-						if (edge.strokeStyle == i) {
-							drawContour(g, edge.edges);
+						if (xflShape.strokeStyles != null) {
+							for (i in 0...xflShape.strokeStyles.length) {
+								var strokeStyle = xflShape.strokeStyles[i];
+								var fillStyle = strokeStyle.fillStyle;
+								var fill = fillStyle.fill;
+								var scaleMode:LineScaleMode = switch (strokeStyle.scaleMode) {
+									case NONE: NONE;
+									case NORMAL: NORMAL;
+									case HORIZONTAL: HORIZONTAL;
+									case VERTICAL: VERTICAL;
+								};
+								var caps:CapsStyle = switch (strokeStyle.caps) {
+									case NONE: NONE;
+									case ROUND: ROUND;
+									case SQUARE: SQUARE;
+								};
+								var joints:JointStyle = switch (strokeStyle.joints) {
+									case MITER: MITER;
+									case ROUND: ROUND;
+									case BEVEL: BEVEL;
+								};
+								var variablePointWidth:VariablePointWidth = null;
+								if (strokeStyle.variablePointWidth != null) {
+									variablePointWidth = new VariablePointWidth([
+										for (marker in strokeStyle.variablePointWidth.markers)
+											new VariablePointWidthMarker(marker.position, marker.left, marker.right)
+									]);
+								}
+
+								g.moveTo(0, 0);
+								switch (fill.type) {
+									case SOLID:
+										var solidFill:XFLSolidFill = cast fill;
+										g.lineStyle(strokeStyle.weight, Utils.hexStringToInt(solidFill.color), solidFill.alpha, true, scaleMode, caps, joints,
+											strokeStyle.miterLimit, variablePointWidth);
+									case GRADIENT:
+										var gradientFill:XFLGradientFill = cast fill;
+										g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit, variablePointWidth);
+										var gradientType:GradientType = switch (gradientFill.gradientType) {
+											case LINEAR: LINEAR;
+											case RADIAL: RADIAL;
+										};
+										var spreadMethod:SpreadMethod = switch (gradientFill.spreadMethod) {
+											case PAD: PAD;
+											case REFLECT: REFLECT;
+											case REPEAT: REPEAT;
+										};
+										var interpolationMethod:InterpolationMethod = switch (gradientFill.interpolationMethod) {
+											case LINEAR_RGB: LINEAR_RGB;
+											case RGB: RGB;
+										};
+										var colors = gradientFill.colors.map((c) -> Utils.hexStringToInt(c));
+										var alphas = gradientFill.alphas;
+										var ratios = gradientFill.ratios.map((r) -> Std.int(r * 255));
+										var matrix = _xflMatrixToOpenFlMatrix(gradientFill.matrix, new Matrix());
+										g.lineGradientStyle(gradientType, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
+									case BITMAP:
+										var bitmapFill:XFLBitmapFill = cast fill;
+										var bitmapData = _getBitmapData(getBitmapById(bitmapFill.bitmapId));
+										var matrix = _xflMatrixToOpenFlMatrix(bitmapFill.matrix, new Matrix());
+										g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit, variablePointWidth);
+										g.lineBitmapStyle(bitmapData, matrix, true, true);
+									default:
+								}
+								for (edge in xflShape.edges) {
+									if (edge.strokeStyle == i)
+										_drawContour(g, edge.segments, strokeStyle.type);
+								}
+								g.lineStyle();
+							}
 						}
 					}
-					g.lineStyle();
-				}
-				// shape.graphics = shapeCache.get(shapeElement);
-				curr = shape;
-			// case MORPH_SHAPE:
-			// 	var morphShapeElement:xfl.core.Shape.MorphShape = cast element;
-			// 	var morphShape = new MorphShape();
-			// 	morphShape.shapes = [
-			// 		for (shape in morphShapeElement.shapes)
-			// 			cast(createDisplayObjectFromElement(shape), Shape)
-			// 	];
-			// 	curr = morphShape;
-			case TEXT_FIELD:
-				var xflTextField:xfl.core.TextField = cast element;
-				var textField = new TextField();
-				var textFormat = null;
-				textField.width = xflTextField.width;
-				textField.height = xflTextField.height;
-				textField.text = xflTextField.text;
-				for (xflTextFormat in xflTextField.textFormats) {
-					textFormat = new TextFormat();
-					// var font = Font.getFont(xflTextFormat.font);
-					// if (font != null) {
-					// 	var openFlFont:openfl.text.Font = null;
-					// 	openFlFont = openfl.text.Font.__fontByName.get(font.familyName);
-					// 	if (openFlFont == null) {
-					// 		openFlFont = openfl.text.Font.fromFile(font.path);
-					// 		openfl.text.Font.registerFont(openFlFont);
-					// 	}
-					// 	if (openFlFont != null) {
-					// 		textFormat.font = openFlFont.fontName;
-					// 	}
-					// }
-					textFormat.font = xflTextFormat.font;
-					textFormat.align = switch (xflTextFormat.alignment) {
-						case LEFT: LEFT;
-						case RIGHT: RIGHT;
-						case CENTER: CENTER;
-					};
-					textFormat.kerning = xflTextFormat.kerning;
-					textFormat.rightMargin = Std.int(xflTextFormat.rightMargin);
-					textFormat.leftMargin = Std.int(xflTextFormat.leftMargin);
-					textFormat.letterSpacing = xflTextFormat.letterSpacing;
-					textFormat.color = Utils.hexStringToInt(xflTextFormat.color);
-					textFormat.indent = Std.int(xflTextFormat.indent);
-					textField.setTextFormat(textFormat, xflTextFormat.beginIndex, xflTextFormat.endIndex);
-				}
-				if (textFormat != null)
-					textField.defaultTextFormat = textFormat;
+					curr = shape;
+				case TEXT_FIELD:
+					var xflTextField:XFLTextField = cast element;
+					var textField = new TextField2();
+					var textFormat = null;
+					textField.width = xflTextField.width;
+					textField.height = xflTextField.height;
+					textField.text = xflTextField.text;
+					for (xflTextFormat in xflTextField.textFormats) {
+						textFormat = new TextFormat();
+						textFormat.font = xflTextFormat.font;
+						textFormat.align = switch (xflTextFormat.alignment) {
+							case LEFT: LEFT;
+							case RIGHT: RIGHT;
+							case CENTER: CENTER;
+						};
+						textFormat.kerning = xflTextFormat.kerning;
+						textFormat.rightMargin = Std.int(xflTextFormat.rightMargin);
+						textFormat.leftMargin = Std.int(xflTextFormat.leftMargin);
+						textFormat.letterSpacing = xflTextFormat.letterSpacing;
+						textFormat.color = Utils.hexStringToIntWithAlpha(xflTextFormat.color, xflTextFormat.alpha);
+						textFormat.indent = Std.int(xflTextFormat.indent);
+						textField.setTextFormat(textFormat, xflTextFormat.beginIndex, xflTextFormat.endIndex);
+					}
+					if (textFormat != null)
+						textField.defaultTextFormat = textFormat;
 
-				switch (xflTextField.textFieldType) {
-					case STATIC:
-						textField.selectable = false;
-					case INPUT:
-						textField.type = INPUT;
-					case DYNAMIC:
-				}
-				curr = textField;
-
-			default:
-				trace("Unsupported element type: " + element._type);
-				curr = new DisplayObject();
+					switch (xflTextField.textFieldType) {
+						case STATIC: textField.selectable = false;
+						case INPUT: textField.type = INPUT;
+						case DYNAMIC:
+					}
+					curr = textField;
+				default:
+					trace("Unsupported element type: " + element);
+					var displayObject = new DisplayObject2();
+					curr = displayObject;
+			}
+			cast(curr, IXFLElementDisplayObject).__xflElement = element;
+			var handler2 = postCreateHandlers.get(curr.__drawableType);
+			if (handler2 != null)
+				curr = handler2(curr) ?? curr;
 		}
-
-		for (handler in createHandlers) {
-			curr = handler(curr, curr.__drawableType);
-		}
-
-		if (curr != null) {
-			applyElementAttributes(curr, element);
-		}
+		if (curr != null)
+			_applyElementAttributes(curr, element);
 		return curr;
 	}
 
-	private function drawContour(graphics:Graphics, edges:Array<xfl.core.Types.Segment>) {
+	private function _drawContour(graphics:Graphics, segments:Array<XFLSegment>, ?type:XFLStrokeType) {
 		var position = OpenFlFactory.tempPoint;
-		position.setTo(0, 0);
-		for (e in edges) {
+		position.setTo(Math.NaN, Math.NaN);
+
+		segments = StrokeStyleEvaluator.evaluate(segments, type);
+
+		for (e in segments) {
 			switch (e) {
 				case LINE(x0, y0, x1, y1):
 					if (position.x != x0 || position.y != y0)
@@ -376,16 +662,47 @@ class OpenFlFactory {
 		}
 	}
 
-	public function applyElementAttributes(curr:DisplayObject, element:xfl.core.Element) {
-		setTransform(curr, element.matrix);
-		setColorTransform(curr, element.colorTransform);
-		setFilters(curr, element.filters);
+	private function _flattenSegmentsToPolylines(segments:Array<XFLSegment>):Array<Array<{x:Float, y:Float}>> {
+		var polylines:Array<Array<{x:Float, y:Float}>> = [];
+		var current:Array<{x:Float, y:Float}> = null;
 
-		if (element._type == SYMBOL_INSTANCE) {
-			var instance:xfl.core.SymbolInstance = cast element;
-			if (instance.name != null) {
-				curr.name = instance.name;
+		for (seg in segments) {
+			switch (seg) {
+				case LINE(x0, y0, x1, y1):
+					if (current == null || current[current.length - 1].x != x0 || current[current.length - 1].y != y0) {
+						current = [{x: x0, y: y0}];
+						polylines.push(current);
+					}
+					current.push({x: x1, y: y1});
+
+				case CURVE(x0, y0, cx, cy, x1, y1):
+					if (current == null || current[current.length - 1].x != x0 || current[current.length - 1].y != y0) {
+						current = [{x: x0, y: y0}];
+						polylines.push(current);
+					}
+					// quadratic Bezier subdivision
+					var N = 10;
+					for (i in 1...N + 1) {
+						var t = i / N;
+						var mt = 1 - t;
+						var px = mt * mt * x0 + 2 * mt * t * cx + t * t * x1;
+						var py = mt * mt * y0 + 2 * mt * t * cy + t * t * y1;
+						current.push({x: px, y: py});
+					}
 			}
+		}
+		return polylines;
+	}
+
+	private function _applyElementAttributes(curr:DisplayObject, element:XFLElement) {
+		_setTransform(curr, element.matrix);
+		_setColorTransform(curr, element.colorTransform);
+		_setFilters(curr, element.filters);
+
+		if (Std.isOfType(element, XFLSymbolInstance)) {
+			var instance:XFLSymbolInstance = cast element;
+			if (instance.name != null)
+				curr.name = instance.name;
 			curr.visible = instance.visible;
 			curr.blendMode = switch (instance.blendMode) {
 				case NORMAL: NORMAL;
@@ -403,29 +720,210 @@ class OpenFlFactory {
 				case ALPHA: ALPHA;
 				case ERASE: ERASE;
 			}
-			curr.cacheAsBitmap = instance.cacheAsBitmap || instance.exportAsBitmap;
+			curr.cacheAsBitmap = instance.cacheAsBitmap;
 			#if (openfl >= "9.5.0")
-			if (instance.metaData != null) {
-				curr.metaData = mapToObject(instance.metaData);
+			if (instance.metaData != null)
+				curr.metaData = _mapToObject(instance.metaData);
+			#end
+		}
+	}
+
+	// =========================================================================
+	// Bitmap resolution
+	// =========================================================================
+
+	public function getBitmapDataById(id:Int):BitmapData {
+		var bitmap = getBitmapById(id);
+		return bitmap != null ? _getBitmapData(bitmap) : null;
+	}
+
+	private function _getBitmapData(bitmap:XFLBitmap):BitmapData {
+		if (_bitmapCache.exists(bitmap))
+			return _bitmapCache.get(bitmap);
+
+		var data:Dynamic = (_document.resolveBitmap != null) ? _document.resolveBitmap(bitmap) : null;
+		var bitmapData:BitmapData = null;
+
+		if (Std.isOfType(data, BitmapData)) {
+			bitmapData = cast data;
+		} else if (Std.isOfType(data, Bytes)) {
+			bitmapData = BitmapData.fromBytes(ByteArray.fromBytes(cast data));
+		} else if (Std.isOfType(data, Int)) {
+			bitmapData = _getDummyBitmapData(bitmap);
+			_bitmapIdLookup.set(bitmapData, cast data);
+		}
+
+		if (bitmapData == null)
+			bitmapData = _getDummyBitmapData(bitmap);
+
+		_bitmapCache.set(bitmap, bitmapData);
+		return bitmapData;
+	}
+
+	private static function _getDummyBitmapData(bitmap:XFLBitmap):BitmapData {
+		var bitmapData = new BitmapData(1, 1, true, 0xffff00ff);
+		bitmapData.__resize(bitmap.width, bitmap.height);
+		return bitmapData;
+	}
+
+	// =========================================================================
+	// Serializer
+	// =========================================================================
+
+	private function _ensureSerializerOptions():Void {
+		if (_serializerOptions != null)
+			return;
+
+		var opts = new SerializerOptions();
+
+		opts.addHandler(BitmapData, {
+			serialize: (value:BitmapData, s:SerializerImpl) -> {
+				if (value == null) {
+					s.writeValue(0);
+					return;
+				}
+				var id = _bitmapIdLookup.exists(value) ? _bitmapIdLookup.get(value) : -1;
+				if (id != -1) {
+					s.writeValue(1);
+					s.writeValue(id);
+				} else {
+					s.writeValue(2);
+					s.writeValue(value.image.buffer.data.buffer);
+					s.writeValue(value.image.buffer.width);
+					s.writeValue(value.image.buffer.height);
+					s.writeValue(value.image.buffer.bitsPerPixel);
+					s.writeValue(value.image.buffer.format);
+					s.writeValue(value.transparent);
+				}
+			},
+			deserialize: (cls:Class<Dynamic>, s:DeserializerImpl) -> {
+				return switch (s.readValue()) {
+					case 1:
+						var id:Int = s.readValue();
+						getBitmapDataById != null ? getBitmapDataById(id) : null;
+					case 2:
+						var buffer = s.readValue();
+						var width = s.readValue();
+						var height = s.readValue();
+						var bitsPerPixel = s.readValue();
+						var format = s.readValue();
+						var transparent = s.readValue();
+						var imageBuffer = new lime.graphics.ImageBuffer(lime.utils.UInt8Array.fromBytes(buffer), width, height, bitsPerPixel, format);
+						BitmapData.fromImage(new Image(imageBuffer), transparent);
+					default:
+						null;
+				}
 			}
-			#end
+		});
 
-			#if openfljs
-			Reflect.setField(sprite, displayObject.name, displayObject);
-			#end
-		}
+		opts.addHandler(Context3DGraphicsBuffer, {
+			serialize: (value:Context3DGraphicsBuffer, s:SerializerImpl) -> {
+				s.writeValue(value.length);
+				s.writeValue(value.__triVertexPosition);
+				if (value.__triVertexPosition > 0) {
+					s.writeValue(value.__triVertexData.buffer.slice(0, value.__triVertexPosition * 4));
+					s.writeValue(value.__triIndexPosition);
+					s.writeValue(value.__triIndexData.data.buffer.slice(0, value.__triIndexPosition * value.__triIndexData.__bytesPerElement));
+					s.writeValue(value.__triIndexData.__bytesPerElement);
+				}
+				s.writeValue(value.__lineVertexPosition);
+				if (value.__lineVertexPosition > 0) {
+					s.writeValue(value.__lineVertexData.buffer.slice(0, value.__lineVertexPosition * 4));
+					s.writeValue(value.__lineIndexPosition);
+					s.writeValue(value.__lineIndexData.data.buffer.slice(0, value.__lineIndexPosition * value.__lineIndexData.__bytesPerElement));
+					s.writeValue(value.__lineIndexData.__bytesPerElement);
+				}
+				s.writeValue(value.numTris);
+				s.writeValue(value.numTriVertices);
+				s.writeValue(value.numLines);
+				s.writeValue(value.numWires);
+				s.writeValue(value.triCulling);
+				s.writeValue(value.fill);
+				s.writeValue(value.bounds);
+				s.writeValue(value.uv);
+				s.writeValue(value.lineThickness);
+				s.writeValue(value.selfIntersecting);
+			},
+			deserialize: (cls:Class<Dynamic>, s:DeserializerImpl) -> {
+				var value = new Context3DGraphicsBuffer(null);
+				value.length = s.readValue();
+				value.__triVertexPosition = s.readValue();
+				if (value.__triVertexPosition > 0) {
+					value.__triVertexData = Float32Array.fromBytes(s.readValue());
+					value.__triIndexPosition = s.readValue();
+					value.__triIndexData = IndexArray.fromBytes(s.readValue(), s.readValue());
+				}
+				value.__lineVertexPosition = s.readValue();
+				if (value.__lineVertexPosition > 0) {
+					value.__lineVertexData = Float32Array.fromBytes(s.readValue());
+					value.__lineIndexPosition = s.readValue();
+					value.__lineIndexData = IndexArray.fromBytes(s.readValue(), s.readValue());
+				}
+				value.numTris = s.readValue();
+				value.numTriVertices = s.readValue();
+				value.numLines = s.readValue();
+				value.numWires = s.readValue();
+				value.triCulling = s.readValue();
+				value.fill = s.readValue();
+				value.bounds = s.readValue();
+				value.uv = s.readValue();
+				value.lineThickness = s.readValue();
+				value.selfIntersecting = s.readValue();
+				return value;
+			}
+		});
+
+		opts.addHandler(Context3DGraphicsBufferSet, {
+			serialize: (value:Context3DGraphicsBufferSet, s:SerializerImpl) -> {
+				s.writeValue(value.lods);
+				s.writeValue(value.buffers);
+				s.writeValue(value.bounds);
+				s.writeValue(value.boundsExStroke);
+			},
+			deserialize: (cls:Class<Dynamic>, s:DeserializerImpl) -> {
+				return new Context3DGraphicsBufferSet(s.readValue(), s.readValue(), s.readValue(), s.readValue());
+			}
+		});
+
+		opts.addHandler(Context3DFill, {
+			serialize: (value:Context3DFill, s:SerializerImpl) -> {
+				s.writeValue(value.color);
+				s.writeValue(value.bitmapSmooth);
+				s.writeValue(value.bitmapRepeat);
+				s.writeValue(value.matrix);
+				s.writeValue(value.gradient);
+				s.writeValue(value.bitmap);
+			},
+			deserialize: (cls:Class<Dynamic>, s:DeserializerImpl) -> {
+				var value = new Context3DFill();
+				value.color = s.readValue();
+				value.bitmapSmooth = s.readValue();
+				value.bitmapRepeat = s.readValue();
+				value.matrix = s.readValue();
+				value.gradient = s.readValue();
+				value.bitmap = s.readValue();
+				return value;
+			}
+		});
+
+		var elements:Array<Dynamic> = [XFLTextField, XFLBitmapInstance, XFLSymbolInstance, XFLGroup, XFLShape];
+		var fills:Array<Dynamic> = [XFLSolidFill, XFLBitmapFill, XFLGradientFill];
+		var tweens:Array<Dynamic> = [XFLShapeTween, XFLMotionTween, XFLClassicTween];
+		for (element in elements)
+			opts.addHandler(element, {create: () -> Type.createInstance(element, [])});
+		for (fill in fills)
+			opts.addHandler(fill, {create: () -> Type.createInstance(fill, [])});
+		for (tween in tweens)
+			opts.addHandler(tween, {create: () -> Type.createInstance(tween, [])});
+
+		_serializerOptions = opts;
 	}
 
-	private function getBitmapData(bitmap:xfl.core.Bitmap):BitmapData {
-		if (!bitmapCache.exists(bitmap.name)) {
-			var bitmapData:BitmapData = null;
-			bitmapData = BitmapData.fromBytes(bitmap.data);
-			bitmapCache.set(bitmap.name, bitmapData);
-		}
-		return bitmapCache.get(bitmap.name);
-	}
+	// =========================================================================
+	// Helpers (unchanged)
+	// =========================================================================
 
-	public static function xflMatrixToOpenFlMatrix(matrix:xfl.core.Matrix, m:Matrix):Matrix {
+	private function _xflMatrixToOpenFlMatrix(matrix:XFLMatrix, m:Matrix):Matrix {
 		m.a = matrix.a;
 		m.b = matrix.b;
 		m.c = matrix.c;
@@ -435,13 +933,13 @@ class OpenFlFactory {
 		return m;
 	}
 
-	public static function xflPointToOpenFlPoint(point:xfl.core.Point, p:Point):Point {
+	private function _xflPointToOpenFlPoint(point:XFLPoint, p:Point):Point {
 		p.x = point.x;
 		p.y = point.y;
 		return p;
 	}
 
-	public static function xflColorTransformToOpenFlColorTransform(colorTransform:xfl.core.ColorTransform, c:ColorTransform):ColorTransform {
+	private function _xflColorTransformToOpenFlColorTransform(colorTransform:XFLColorTransform, c:ColorTransform):ColorTransform {
 		c.redMultiplier = colorTransform.redMultiplier;
 		c.greenMultiplier = colorTransform.greenMultiplier;
 		c.blueMultiplier = colorTransform.blueMultiplier;
@@ -453,101 +951,94 @@ class OpenFlFactory {
 		return c;
 	}
 
-	public static function xflRectToOpenFlRect(rect:xfl.core.Rectangle, out:Rectangle):Rectangle {
+	private function _xflRectToOpenFlRect(rect:XFLRectangle, out:Rectangle):Rectangle {
 		out.setTo(rect.x, rect.y, rect.width, rect.height);
 		return out;
 	}
 
-	public static function getFilterClass(filterType:xfl.core.Types.FilterType):Class<BitmapFilter> {
-		switch (filterType) {
-			case BLUR:
-				return BlurFilter;
-			case DROP_SHADOW:
-				return DropShadowFilter;
-			case GLOW:
-				return GlowFilter;
-			case BEVEL:
-				return BevelFilter;
-			case GRADIENT_GLOW, GRADIENT_BEVEL, ADJUST_COLOR:
-				return null;
-			default:
-				return null;
+	private function _getFilterClass(filterType:XFLFilterType):Class<BitmapFilter> {
+		return switch (filterType) {
+			case BLUR: BlurFilter;
+			case DROP_SHADOW: DropShadowFilter;
+			case GLOW: GlowFilter;
+			case BEVEL: BevelFilter;
+			case GRADIENT_GLOW, GRADIENT_BEVEL, ADJUST_COLOR: null;
+			default: null;
 		}
 	}
 
-	public static function createFilter(filterType:xfl.core.Types.FilterType):BitmapFilter {
-		switch (filterType) {
-			case BLUR:
-				return new BlurFilter();
-			case DROP_SHADOW:
-				return new DropShadowFilter();
-			case GLOW:
-				return new GlowFilter();
-			case BEVEL:
-				return new BevelFilter();
+	private function _createFilter(filterType:XFLFilterType):BitmapFilter {
+		return switch (filterType) {
+			case BLUR: new BlurFilter();
+			case DROP_SHADOW: new DropShadowFilter();
+			case GLOW: new GlowFilter();
+			case BEVEL: new BevelFilter();
 			case GRADIENT_GLOW, GRADIENT_BEVEL, ADJUST_COLOR:
-				// TODO: implement all filters
 				trace("filter not implemented: " + Type.enumConstructor(filterType));
-				return null;
-			default:
-				return null;
+				null;
+			default: null;
 		}
 	}
 
-	public static function mapToObject(map:Map<String, Dynamic>):Dynamic {
+	private function _mapToObject(map:Map<String, Dynamic>):Dynamic {
 		var obj:Dynamic = {};
-		for (k in map.keys()) {
+		for (k in map.keys())
 			Reflect.setField(obj, k, map.get(k));
-		}
 		return obj;
 	}
 
-	public function setTransform(obj:DisplayObject, m:xfl.core.Matrix):Void {
+	private function _setTransform(obj:DisplayObject, m:XFLMatrix):Void {
 		var matrix = Matrix.__pool.get();
-		matrix.setTo(m.a, m.b, m.c, m.d, m.tx, m.ty);
+		if (m != null)
+			matrix.setTo(m.a, m.b, m.c, m.d, m.tx, m.ty);
 		obj.transform.matrix = matrix;
 		Matrix.__pool.release(matrix);
 	}
 
-	public function setColorTransform(obj:DisplayObject, ct:xfl.core.ColorTransform):Void {
+	private function _setColorTransform(obj:DisplayObject, ct:XFLColorTransform):Void {
 		var colorTransform = ColorTransform.__pool.get();
-		colorTransform.alphaMultiplier = ct.alphaMultiplier;
-		colorTransform.redMultiplier = ct.redMultiplier;
-		colorTransform.greenMultiplier = ct.greenMultiplier;
-		colorTransform.blueMultiplier = ct.blueMultiplier;
-		colorTransform.redOffset = ct.redOffset;
-		colorTransform.greenOffset = ct.greenOffset;
-		colorTransform.blueOffset = ct.blueOffset;
-		colorTransform.alphaOffset = ct.alphaOffset;
-		obj.transform.colorTransform = colorTransform;
+		if (ct != null) {
+			colorTransform.alphaMultiplier = ct.alphaMultiplier;
+			colorTransform.redMultiplier = ct.redMultiplier;
+			colorTransform.greenMultiplier = ct.greenMultiplier;
+			colorTransform.blueMultiplier = ct.blueMultiplier;
+			colorTransform.redOffset = ct.redOffset;
+			colorTransform.greenOffset = ct.greenOffset;
+			colorTransform.blueOffset = ct.blueOffset;
+			colorTransform.alphaOffset = ct.alphaOffset;
+			obj.transform.colorTransform = colorTransform;
+		}
 		ColorTransform.__pool.release(colorTransform);
 	}
 
-	public function setFilters(obj:DisplayObject, xflFilters:Array<xfl.core.Filter>):Void {
+	private function _setFilters(obj:DisplayObject, xflFilters:Array<XFLFilter>):Void {
+		if ((xflFilters == null || xflFilters.length == 0) && (obj.filters == null || obj.filters.length == 0))
+			return;
 		var newFilters:Array<BitmapFilter> = [];
 		var oldFilters = obj.filters;
-		for (f in xflFilters) {
-			var newFilter:BitmapFilter = null;
-			var filterClass = getFilterClass(f._type);
-			for (i in 0...oldFilters.length) {
-				var of = oldFilters[i];
-				if (Std.isOfType(of, filterClass)) {
-					newFilter = of;
-					oldFilters.splice(i, 1);
-					break;
+		if (xflFilters != null) {
+			for (f in xflFilters) {
+				var newFilter:BitmapFilter = null;
+				var filterClass = _getFilterClass(f.type);
+				for (i in 0...oldFilters.length) {
+					var of = oldFilters[i];
+					if (Std.isOfType(of, filterClass)) {
+						newFilter = of;
+						oldFilters.splice(i, 1);
+						break;
+					}
 				}
-			}
-			if (newFilter == null)
-				newFilter = createFilter(f._type);
+				if (newFilter == null)
+					newFilter = _createFilter(f.type);
 
-			for (key in f.params.keys()) {
-				var value = f.params.get(key);
-				if (colorRegExPattern.match(key)) {
-					value = Utils.hexStringToInt(value);
+				for (key in f.params.keys()) {
+					var value = f.params.get(key);
+					if (colorRegExPattern.match(key))
+						value = Utils.hexStringToInt(value);
+					Reflect.setProperty(newFilter, key, value);
 				}
-				Reflect.setProperty(newFilter, key, value);
+				newFilters.push(newFilter);
 			}
-			newFilters.push(newFilter);
 		}
 		obj.filters = newFilters;
 	}
@@ -558,60 +1049,51 @@ class OpenFlFactory {
 @:access(openfl.geom.ColorTransform)
 @:access(openfl.geom.Matrix)
 @:access(xfl.factory.OpenFlFactory)
+@:access(openfl.geom.Transform)
 class Timeline2 extends TimelineEx {
-	var factory:OpenFlFactory;
-	var timeline:xfl.core.Timeline;
-	var sprite:Sprite;
-	var isMovieClip:Bool;
-	var instanceFields:Array<String>;
-	var frameDisplayObjects:Array<FrameDisplayObject> = [];
-	var layers:Array<xfl.core.Layer>;
+	var _factory:OpenFlFactory;
+	var _timeline:XFLTimeline;
+	var _sprite:Sprite;
+	var _isMovieClip:Bool;
+	// var _instanceFields:Array<String>;
+	var _frameDisplayObjects:Array<FrameDisplayObject> = [];
+	var _layers:Array<XFLLayer>;
 
 	static private var tempMatrix:Matrix = new Matrix();
 	static private var tempColorTransform:ColorTransform = new ColorTransform();
 
-	static private var tempXFLTransformComponents1:xfl.core.TransformComponents = new xfl.core.TransformComponents();
-	static private var tempXFLTransformComponents2:xfl.core.TransformComponents = new xfl.core.TransformComponents();
-	static private var tempXFLMatrix1:xfl.core.Matrix = new xfl.core.Matrix();
-	static private var tempXFLMatrix2:xfl.core.Matrix = new xfl.core.Matrix();
-	static private var tempXFLPoint:xfl.core.Point = new xfl.core.Point();
+	static private var tempXFLMatrix1:XFLMatrix = new XFLMatrix();
+	static private var tempXFLMatrix2:XFLMatrix = new XFLMatrix();
+	static private var tempXFLPoint:XFLPoint = new XFLPoint();
 
-	public function new(factory:OpenFlFactory, timeline:xfl.core.Timeline) {
+	public function new(factory:OpenFlFactory, timeline:XFLTimeline) {
 		super();
 
-		if (factory.adjustFrameRate) {
-			this.frameRate = factory.document.frameRate;
+		if (factory._settings.adjustFrameRate) {
+			this.frameRate = factory._settings.frameRate;
 		}
 
-		this.factory = factory;
-		this.timeline = timeline;
-
-		var filtered = [];
-		for (layer in timeline.layers) {
-			if (factory.excludeHiddenLayers && !layer.visible)
-				continue;
-			filtered.push(layer);
-		}
-		this.layers = filtered;
+		this._factory = factory;
+		this._timeline = timeline;
 
 		var labels:Array<FrameLabel> = [];
-		for (layer in layers) {
+		for (layer in _timeline.layers) {
 			for (frame in layer.frames) {
 				if (frame.name != null) {
-					labels.push(new FrameLabel(frame.name, frame.index));
+					labels.push(new FrameLabel(frame.name, frame.index1));
 				}
 			}
 		}
-		labels.sort(sortLabelsByFrame);
+		labels.sort(_sortLabelsByFrame);
 
-		scenes = [new Scene("", labels, timeline.duration)];
+		scenes = [new Scene("", labels, _timeline.duration)];
 	}
 
-	private function sortObjectsByDepth(a:FrameDisplayObject, b:FrameDisplayObject):Int {
+	private function _sortObjectsByDepth(a:FrameDisplayObject, b:FrameDisplayObject):Int {
 		return a.depth - b.depth;
 	}
 
-	private function sortLabelsByFrame(a:FrameLabel, b:FrameLabel):Int {
+	private function _sortLabelsByFrame(a:FrameLabel, b:FrameLabel):Int {
 		return a.frame - b.frame;
 	}
 
@@ -620,31 +1102,46 @@ class Timeline2 extends TimelineEx {
 		var containerDirty:Bool = false;
 		var fInt = Std.int(f);
 
-		for (layer in layers) {
+		// detect if object has been moved or altered with script between frames, mark as altered and disable timeline updates.
+		// add function to restore timeline updates.
+
+		for (layer in _timeline.layers) {
 			var frame = layer.getFrameAt1(fInt);
 			if (frame == null)
 				continue;
 
+			var d:Float = frame.duration;
 			// 0 - 1 represents the percentage of the tween that has been completed
-			var t = Utils.clamp((f - 1 - frame.index) / frame.duration);
+			var t = Utils.clamp((f - 1 - frame.index) / d);
 			var objectsOnLayer:Array<FrameDisplayObject> = [];
-
-			var tweenShape:xfl.core.Shape = frame.tween != null && frame.tween.tweenType == SHAPE ? frame.firstShape : null;
 			for (e in frame.elements) {
-				if (frame.tween != null) {
-					if (e == tweenShape) {
-						e = xfl.core.Shape.evaluateMorphShape(tweenShape, frame.next.firstShape, cast frame.tween, t);
-					}
-				}
 				if (e == null)
 					continue;
-				var o = getFrameDisplayObject(e);
+				var o = _getFrameDisplayObject(e);
+				var isNew = o == null;
 				if (o == null) {
-					o = new FrameDisplayObject(factory.createDisplayObjectFromElement(e), e);
-					frameDisplayObjects.push(o);
+					o = new FrameDisplayObject();
+					o.displayObject = _factory._createDisplayObjectFromXFLElement(e);
+					o.element = e;
+					if (Std.isOfType(e, XFLSymbolInstance)) {
+						o.symbol = _factory._document.getSymbolById(cast(e, XFLSymbolInstance).symbolId);
+					}
+					_frameDisplayObjects.push(o);
 				}
+
+				var state = new FastHash();
+				state += o.displayObject?.__transform;
+				state += o.displayObject.__objectTransform?.__colorTransform;
+				var filters = o.displayObject.__filters;
+				var blendMode = o.displayObject.__blendMode;
+
+				// fucks it all up, I think because enterframe2 is called multiple times if we are saying gotoAndStop elsewhere!
+				// var userModified = !isNew && (o.lastState != state || o.lastFilters != filters || o.lastBlendMode != blendMode);
+				// if (userModified) {
+				// 	frameDisplayObjects.remove(o);
+				// } else {
 				if (o.lastFrame != frame) {
-					factory.applyElementAttributes(o.displayObject, e);
+					_factory._applyElementAttributes(o.displayObject, e);
 				}
 				if (o.depth != depth) {
 					o.depth = depth;
@@ -656,79 +1153,50 @@ class Timeline2 extends TimelineEx {
 				o.used = true;
 				o.element = e;
 				depth++;
+				// }
+				o.lastState = state;
+				o.lastFilters = filters;
+				o.lastBlendMode = blendMode;
 			}
 
 			if (frame.tween != null) {
 				var tween = frame.tween;
-				switch (tween.tweenType) {
-					case CLASSIC:
-						var firstSymbolInstance = frame.firstSymbolInstance;
-						if (firstSymbolInstance != null) {
-							var classicTween:xfl.core.ClassicTween = cast tween;
-							var targetFrameObject = getFrameDisplayObject(firstSymbolInstance, false);
-							var nextFrame = frame.next;
-							if (nextFrame != null) {
-								var e1 = firstSymbolInstance;
-								var e2 = nextFrame.firstSymbolInstance;
-								if (e1 != null && e2 != null && e1.symbol == e2.symbol) {
-									if (e1.matrix != null || e2.matrix != null) {
-										var tPosition = classicTween.evaluateEase(POSITION, t);
-										var tRotation = classicTween.evaluateEase(ROTATION, t);
-										var tScale = classicTween.evaluateEase(SCALE, t);
-										var matrix = xfl.core.Matrix.pool.get();
-
-										xfl.core.Matrix.lerpTRS(e1.matrix, e1.origin, e2.matrix, e2.origin, tPosition, tRotation, tScale,
-											classicTween.rotation, classicTween.numRotations, matrix);
-
-										factory.setTransform(targetFrameObject.displayObject, matrix);
-
-										if (objectsOnLayer.length > 1) {
-											var invert = xfl.core.Matrix.pool.get();
-											var delta = xfl.core.Matrix.pool.get();
-											var temp = xfl.core.Matrix.pool.get();
-											invert.copyFrom(e1.matrix).invert();
-											delta.multiply(invert);
-											for (o in objectsOnLayer) {
-												if (o != targetFrameObject) {
-													temp.copyFrom(o.element.matrix);
-													temp.multiply(delta);
-													factory.setTransform(o.displayObject, temp);
-												}
-											}
-											xfl.core.Matrix.pool.release(temp);
-											xfl.core.Matrix.pool.release(invert);
-											xfl.core.Matrix.pool.release(delta);
-										}
-
-										xfl.core.Matrix.pool.release(matrix);
-									}
-									if (e1.colorTransform != null || e2.colorTransform != null) {
-										var tColors = classicTween.evaluateEase(COLORS, t);
-										var newColorTransform = xfl.core.ColorTransform.pool.get();
-										xfl.core.ColorTransform.lerp(e1.colorTransform, e2.colorTransform, tColors, newColorTransform);
-										factory.setColorTransform(targetFrameObject.displayObject, newColorTransform);
-										xfl.core.ColorTransform.pool.release(newColorTransform);
-									}
-									if (e1.filters != null || e2.filters != null) {
-										var tFilters = classicTween.evaluateEase(FILTERS, t);
-										var filters = xfl.core.Filter.lerpFilters(e1.filters, e2.filters, tFilters);
-										factory.setFilters(targetFrameObject.displayObject, filters);
-									}
-								}
-							}
-						}
-					case MOTION:
-						// todo
-					default:
+				var nextFrame = frame.next;
+				if (nextFrame != null) {
+					switch (tween.type) {
+						case CLASSIC:
+							var classicTween:XFLClassicTween = cast tween;
+							var firstSymbolInstance = frame.firstSymbolInstance;
+							var evaluatedXFLSymbolInstance = classicTween.evaluate(firstSymbolInstance, nextFrame.firstSymbolInstance, t);
+							var o = _getFrameDisplayObject(firstSymbolInstance, false);
+							_factory._setTransform(o.displayObject, evaluatedXFLSymbolInstance.matrix);
+							_factory._setColorTransform(o.displayObject, evaluatedXFLSymbolInstance.colorTransform);
+							_factory._setFilters(o.displayObject, evaluatedXFLSymbolInstance.filters);
+						case MOTION:
+							// todo
+						case SHAPE:
+							var shapeTween:XFLShapeTween = cast tween;
+							var firstShape = frame.firstShape;
+							var evaluatedXFLShape = shapeTween.evaluate(firstShape, nextFrame.firstShape, t);
+							var evalShape:Shape2 = cast _factory._createDisplayObjectFromXFLElement(evaluatedXFLShape);
+							var o = _getFrameDisplayObject(firstShape, false);
+							var targetShape:Shape2 = cast o.displayObject;
+							targetShape.graphics.clear();
+							targetShape.graphics.drawGraphicsData(evalShape.graphics.readGraphicsData());
+						default:
+					}
 				}
 			}
 			if (layer.layerType == MASK) {
-				var firstShape = frame.firstShape;
-				var maskObject = firstShape != null ? getFrameDisplayObject(firstShape, false) : null;
-				var maskDisplayObject = maskObject != null ? maskObject.displayObject : null;
+				var firstElement = frame.firstElement;
+				var maskObject = firstElement != null ? _getFrameDisplayObject(firstElement, false) : null;
+				var maskDisplayObject = maskObject?.displayObject;
+				if (maskDisplayObject != null) {
+					maskDisplayObject.__isMask = true; // in case mask has no children to set this.
+				}
 				for (layer2 in layer.children) {
 					var frame2 = layer2.getFrameAt1(fInt);
-					for (fo in frameDisplayObjects) {
+					for (fo in _frameDisplayObjects) {
 						if (fo.lastFrame == frame2) {
 							#if (openfl >= "9.5.0")
 							fo.displayObject.clippingLayer = maskDisplayObject;
@@ -742,32 +1210,56 @@ class Timeline2 extends TimelineEx {
 		}
 
 		var i = 0;
-		while (i < frameDisplayObjects.length) {
-			var o = frameDisplayObjects[i];
-
+		while (i < _frameDisplayObjects.length) {
+			var o = _frameDisplayObjects[i];
 			if (!o.used) {
-				frameDisplayObjects.splice(i, 1);
-				if (o.displayObject.parent == sprite) {
-					sprite.removeChild(o.displayObject);
-				}
+				_frameDisplayObjects.splice(i, 1);
+				// if (o.displayObject.parent == sprite)
+				_sprite.removeChild(o.displayObject);
 				continue;
 			}
 			o.used = false;
 			i++;
 		}
+
 		if (containerDirty) {
-			frameDisplayObjects.sort(sortObjectsByDepth);
+			_frameDisplayObjects.sort(_sortObjectsByDepth);
 			var depth = 0;
-			for (o in frameDisplayObjects) {
-				sprite.addChildAt(o.displayObject, depth);
+			for (o in _frameDisplayObjects) {
+				_sprite.addChildAt(o.displayObject, depth);
 				depth++;
 			}
 		}
 	}
 
-	private function getFrameDisplayObject(e:xfl.core.Element, skipUsed:Bool = true):FrameDisplayObject {
+	override function __runFrameActions(frame:Int):Void {
+		super.__runFrameActions(frame);
+		for (layer in _timeline.layers) {
+			var xflFrame = layer.getFrameAt1(frame);
+			if (xflFrame?.actions != null) {
+				for (action in xflFrame.actions) {
+					switch (action) {
+						case STOP:
+							cast(_sprite, MovieClip).stop();
+						case VISIBLE(v):
+							_sprite.visible = v;
+					}
+				}
+			}
+		}
+	}
+
+	override function __resolveFrameReference2(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end):Float {
+		try {
+			return super.__resolveFrameReference2(frame);
+		} catch (e:Dynamic) {
+			throw 'Invalid frame reference: ${frame} for ${Utils.__getXFLDefinitonName(_sprite)}';
+		}
+	}
+
+	private function _getFrameDisplayObject(e:XFLElement, skipUsed:Bool = true):FrameDisplayObject {
 		var o:FrameDisplayObject = null;
-		for (o2 in frameDisplayObjects) {
+		for (o2 in _frameDisplayObjects) {
 			if (skipUsed && o2.used)
 				continue;
 			if (o2.element == e) {
@@ -775,10 +1267,10 @@ class Timeline2 extends TimelineEx {
 				break;
 			}
 		}
-		// find symbol with same instance and re-use it. What about frame?
-		if (o == null && e._type == SYMBOL_INSTANCE) {
-			var symbol = cast(e, xfl.core.SymbolInstance).symbol;
-			for (o2 in frameDisplayObjects) {
+		// finds object on adjacent keyframes
+		if (o == null && Std.isOfType(e, XFLSymbolInstance)) {
+			var symbol = _factory._document.getSymbolById(cast(e, XFLSymbolInstance).symbolId);
+			for (o2 in _frameDisplayObjects) {
 				if (skipUsed && o2.used)
 					continue;
 				if (o2.symbol == symbol && o2.lastFrame.layer == e.frame.layer) {
@@ -791,122 +1283,57 @@ class Timeline2 extends TimelineEx {
 		return o;
 	}
 
-	private function init(sprite:Sprite):Void {
-		if (this.sprite == sprite)
+	private function _init(sprite:Sprite):Void {
+		if (this._sprite == sprite)
 			return;
 
-		this.sprite = sprite;
+		this._sprite = sprite;
 
-		#if !openfljs
-		instanceFields = Type.getInstanceFields(Type.getClass(sprite));
-		#end
+		// #if !openfljs
+		// _instanceFields = Type.getInstanceFields(Type.getClass(sprite));
+		// #end
 
 		enterFrame(1);
 		enterFrame2(1.0);
 	}
 
 	public override function initializeSprite(sprite:Sprite):Void {
-		this.isMovieClip = false;
-		init(sprite);
+		this._isMovieClip = false;
+		_init(sprite);
 	}
 
 	public override function attachMovieClip(movieClip:MovieClip):Void {
-		this.isMovieClip = true;
-		init(movieClip);
+		this._isMovieClip = true;
+		_init(movieClip);
 	}
 }
 
 class FrameDisplayObject {
 	public var displayObject:DisplayObject;
-	public var symbol:xfl.core.Symbol;
-	public var lastFrame:xfl.core.Frame;
-	public var element:xfl.core.Element;
+	public var symbol:XFLSymbol;
+	public var lastFrame:XFLFrame;
+	public var element:XFLElement;
 	public var used:Bool = false;
 	public var depth:Int = -1;
+	public var lastState:FastHash = new FastHash();
+	public var lastFilters:Array<BitmapFilter>;
+	public var lastBlendMode:BlendMode;
+	public var userModified:Bool;
 
-	public function new(displayObject:DisplayObject, element:xfl.core.Element) {
-		this.displayObject = displayObject;
-		this.element = element;
-		if (element._type == SYMBOL_INSTANCE)
-			this.symbol = cast(element, xfl.core.SymbolInstance).symbol;
-	}
+	public function new() {}
 }
 
-typedef OpenFlFactorySettings = {
-	?adjustFrameRate:Bool
-}
-
-// class MorphShape extends Sprite {
-// 	public var shapes(get, set):Array<Shape>;
-// 	private var __shapes:Array<Shape>;
-// 	function get_shapes():Array<Shape> {
-// 		if (__shapes == null)
-// 			return [];
-// 		return __shapes.copy();
-// 	}
-// 	function set_shapes(value:Array<Shape>):Array<Shape> {
-// 		removeChildren();
-// 		if (value == null) {
-// 			__shapes = null;
-// 		} else {
-// 			__shapes = value.copy();
-// 			for (shape in __shapes) {
-// 				addChild(shape);
-// 			}
-// 		}
-// 		return __shapes;
-// 	}
-// }
-
-class Group extends Sprite {
-	public function new() {
-		super();
-	}
-}
-
-/**
-	Provides support for MovieClip animations (or a single frame Sprite) when
-	this class is overridden.
-
-	For example, the OpenFL SWF library provides a Timeline generated from SWF
-	assets. However, any editor that may provide UI or display elements could
-	be used to generate assets for OpenFL timelines.
-
-	To implement a custom Timeline, please override this class. Each Timeline
-	can set their original animation frame rate, and can also provide Scenes or
-	FrameScripts. OpenFL will automatically execute FrameScripts and request frame
-	updates.
-
-	There are currently three internal methods which should not be called by the user,
-	which can be overridden to implement a new type of Timeline:
-
-	   attachMovieClip();
-	   enterFrame();
-	   initializeSprite();
-**/
-#if !openfl_debug
-@:fileXml('tags="haxe,release"')
-@:noDebug
-#end
 class TimelineEx extends openfl.display.Timeline {
-	/**
-		First frame of the playback range (inclusive).
-	**/
+	/** First frame of the playback range (inclusive). **/
 	public var startFrame(get, set):Int;
 
-	/**
-		Last frame of the playback range (inclusive).
-	**/
+	/** Last frame of the playback range (inclusive). **/
 	public var endFrame(get, set):Int;
 
-	/**
-		Playback behaviour at range boundaries.
-	**/
+	/** Playback behaviour at range boundaries. **/
 	public var loopMode:TimelineLoopMode;
 
-	/**
-		Speed multiplier. Negative values play backwards.
-	**/
+	/** Speed multiplier. Negative values play backwards. **/
 	public var playbackSpeed:Float;
 
 	@:noCompletion private var __currentFrameFloat:Float;
@@ -939,12 +1366,11 @@ class TimelineEx extends openfl.display.Timeline {
 
 	@:noCompletion override private function __enterFrame(deltaTime:Int):Void {
 		if (__isPlaying) {
-			#if openfl_upcoming_features
+			// very important, otherwise movieclip will immediately advance after being added.
 			if (__ignoreNextUpdate) {
 				__ignoreNextUpdate = false;
 				return;
 			}
-			#end
 
 			var nextFrameFloat = __advanceTime(deltaTime);
 			var nextFrame = Std.int(Math.min(Math.floor(nextFrameFloat), __totalFrames));
@@ -1048,8 +1474,6 @@ class TimelineEx extends openfl.display.Timeline {
 	 * Returns false if playback was stopped during a script.
 	 */
 	@:noCompletion private function __evaluateFrameScriptsRange(from:Int, to:Int):Bool {
-		if (__frameScripts == null)
-			return true;
 		for (frame in from...(to + 1)) {
 			if (frame == __lastFrameScriptEval)
 				continue;
@@ -1060,18 +1484,22 @@ class TimelineEx extends openfl.display.Timeline {
 			var oldFloat = __currentFrameFloat;
 			__currentFrameFloat = frame;
 			__updateSymbol2();
-			if (__frameScripts.exists(frame)) {
-				var script = __frameScripts.get(frame);
-				script(__scope);
-				if (__currentFrame != frame) // possible goto inside script
-					return false;
-			}
+			__runFrameActions(frame);
+			if (__currentFrame != frame) // possible goto inside script
+				return false;
 			if (!__isPlaying)
 				return false;
 			// restore fractional part after script
 			__currentFrameFloat = oldFloat;
 		}
 		return true;
+	}
+
+	@:noCompletion private function __runFrameActions(frame:Int):Void {
+		if (__frameScripts != null && __frameScripts.exists(frame)) {
+			var script = __frameScripts.get(frame);
+			script(__scope);
+		}
 	}
 
 	@:noCompletion private function __goto2(frame:Float):Void {
@@ -1192,9 +1620,7 @@ class TimelineEx extends openfl.display.Timeline {
 	}
 }
 
-#if !flash
-#if !openfljs
-#if (haxe_ver >= 4.0) enum #else @:enum #end abstract TimelineLoopMode(Null<Int>) {
+enum abstract TimelineLoopMode(Null<Int>) {
 	public var LOOP = 0;
 	public var LOOP_REVERSE = 1;
 	public var PLAY_ONCE = 2;
@@ -1220,111 +1646,136 @@ class TimelineEx extends openfl.display.Timeline {
 		}
 	}
 }
-#else
-@SuppressWarnings("checkstyle:FieldDocComment") #if (haxe_ver >= 4.0) enum #else @:enum #end abstract TimelineLoopMode(String) from String to String {
-	public var LOOP = "loop";
-	public var LOOP_REVERSE = "loopReverse";
-	public var PLAY_ONCE = "playOnce";
-	public var PLAY_ONCE_REVERSE = "playOnceReverse";
+
+interface IXFLElementDisplayObject {
+	var __xflElement(default, null):XFLElement; // always present
 }
-#end
-#end
+
+interface IXFLDefinitionDisplayObject extends IXFLElementDisplayObject {
+	var __xflDefinition(default, null):XFLDefinition; // present iff the class has a library definition
+}
 
 @:access(xfl.factory.TimelineEx)
-class MovieClip2 extends MovieClip {
+class MovieClip2 extends MovieClip implements IXFLDefinitionDisplayObject {
 	public var playbackSpeed(get, set):Float;
 	public var endFrame(get, set):Int;
 	public var loopMode(get, set):TimelineLoopMode;
 	public var startFrame(get, set):Int;
+	public var currentFrameFloat(get, never):Float;
+	public var __xflDefinition(default, null):XFLSymbol;
+	public var __xflElement(default, null):XFLSymbolInstance;
+
+	function get_currentFrameFloat():Float {
+		return cast(__timeline, Timeline2).__currentFrameFloat;
+	}
 
 	function get_playbackSpeed():Float {
-		return cast(__timeline, TimelineEx).__playbackSpeed;
+		return cast(__timeline, Timeline2).__playbackSpeed;
 	}
 
 	function set_playbackSpeed(value:Float):Float {
-		return cast(__timeline, TimelineEx).__playbackSpeed = value;
+		return cast(__timeline, Timeline2).__playbackSpeed = value;
 	}
 
 	function get_loopMode():TimelineLoopMode {
-		return cast(__timeline, TimelineEx).__loopMode;
+		return cast(__timeline, Timeline2).__loopMode;
 	}
 
 	function set_loopMode(value:TimelineLoopMode):TimelineLoopMode {
-		return cast(__timeline, TimelineEx).__loopMode = value;
+		return cast(__timeline, Timeline2).__loopMode = value;
 	}
 
 	function get_startFrame():Int {
-		return cast(__timeline, TimelineEx).__startFrame;
+		return cast(__timeline, Timeline2).__startFrame;
 	}
 
 	function set_startFrame(value:Int):Int {
-		return cast(__timeline, TimelineEx).__startFrame = value;
+		return cast(__timeline, Timeline2).__startFrame = value;
 	}
 
 	function get_endFrame():Int {
-		return cast(__timeline, TimelineEx).__endFrame;
+		return cast(__timeline, Timeline2).__endFrame;
 	}
 
 	function set_endFrame(value:Int):Int {
-		return cast(__timeline, TimelineEx).__endFrame = value;
-	}
-
-	public function new() {
-		super();
+		return cast(__timeline, Timeline2).__endFrame = value;
 	}
 }
 
+class SimpleButton2 extends SimpleButton implements IXFLDefinitionDisplayObject {
+	public var __xflDefinition(default, null):XFLSymbol;
+	public var __xflElement(default, null):XFLSymbolInstance;
+}
+
+class Sprite2 extends Sprite implements IXFLDefinitionDisplayObject {
+	public var __xflDefinition(default, null):XFLSymbol;
+	public var __xflElement(default, null):XFLSymbolInstance;
+}
+
+class Bitmap2 extends Bitmap implements IXFLDefinitionDisplayObject {
+	public var __xflDefinition(default, null):XFLBitmap;
+	public var __xflElement(default, null):XFLBitmapInstance;
+}
+
+class Shape2 extends Shape implements IXFLElementDisplayObject {
+	public var __xflElement(default, null):XFLShape;
+}
+
+class TextField2 extends TextField implements IXFLElementDisplayObject {
+	public var __xflElement(default, null):XFLTextField;
+}
+
+class DisplayObject2 extends DisplayObject implements IXFLElementDisplayObject {
+	public var __xflElement(default, null):XFLElement;
+}
+
+class Group extends Sprite implements IXFLElementDisplayObject {
+	public var __xflElement(default, null):XFLGroup;
+}
+
+class ExportBitmap {
+	public var bitmap:BitmapData;
+	public var x:Float;
+	public var y:Float;
+
+	public function new(bitmap:BitmapData, x:Float, y:Float) {
+		this.bitmap = bitmap;
+		this.x = x;
+		this.y = y;
+	}
+}
+
+private class Utils {
+	public static function __getXFLDefinitonName(displayObject:DisplayObject):String {
+		var def:XFLDefinition = null;
+		var name:String = null;
+		if (Std.isOfType(displayObject, IXFLDefinitionDisplayObject)) {
+			def = cast cast(displayObject, IXFLDefinitionDisplayObject).__xflDefinition;
+			name = def.name;
+		} else {
+			name = 'unknown';
+		}
+		return name;
+	}
+}
+
+@:access(openfl.display.DisplayObject)
+@:access(openfl.geom.Matrix)
 @:access(openfl.display.Graphics)
-class Bundler {
-	public var factory:OpenFlFactory;
+class ShapeBuffer {
+	public var cachedBuffer:Context3DGraphicsBufferSet;
+	public var commands:DrawCommandBuffer;
 
-	var t:Int = 0;
-	var table:Map<String, Int> = new Map<String, Int>();
-
-	public function new(factory:OpenFlFactory) {
-		this.factory = factory;
-		t = Lib.getTimer();
-	}
-
-	function processShape(xflShape:xfl.core.Shape) {
-		var shape:Shape = cast factory.createDisplayObjectFromElement(xflShape);
-
-		// var hash = Utils.hash(xflShape);
-		// if (!table.exists(hash)) {
-		// 	var buffer = Context3DGraphics.buildBuffer(shape.graphics);
-		// 	table.set(hash, );
-		// }
-		// xflShape.hash = hash;
-	}
-
-	function processGroup(group:xfl.core.Group) {
-		for (element in group.elements) {
-			processElement(element);
+	public function new(g:Graphics, lods:Array<Float>) {
+		var buffers:Array<Context3DGraphicsBuffer> = [];
+		var owner = g.__owner;
+		for (lod in lods) {
+			owner.__worldTransform.a = owner.__worldTransform.d = lod;
+			owner.__renderTransform.a = owner.__renderTransform.d = lod;
+			g.__update(Matrix.__identity, 1.0);
+			buffers.push(Context3DGraphics.buildBuffer(g));
 		}
-	}
-
-	function processElement(element:xfl.core.Element) {
-		switch (element._type) {
-			case SHAPE:
-				processShape(cast element);
-			case GROUP:
-				processGroup(cast element);
-			default:
-		}
-	}
-
-	public function bundle() {
-		var document = factory.document;
-		var timelines = document.timelines.toArray();
-		timelines = timelines.concat([for (symbol in document.symbols) symbol.timeline]);
-		for (timeline in timelines) {
-			for (layer in timeline.layers) {
-				for (frame in layer.frames) {
-					for (element in frame.elements) {
-						processElement(element);
-					}
-				}
-			}
-		}
+		cachedBuffer = new Context3DGraphicsBufferSet(lods, buffers, g.__bounds, g.__boundsExStroke);
+		commands = g.__commands;
 	}
 }

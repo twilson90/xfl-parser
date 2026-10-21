@@ -5,30 +5,12 @@
 			"label": "build_hl",
 			"type": "shell",
 			"command": "haxe",
-			"args": ["build.hxml"],
+			"args": ["build-hl.hxml"],
 			"group": {
 				"kind": "build",
 				"isDefault": true
 			},
 			"problemMatcher": "$haxe"
-		},
-		{
-			"label": "export_json",
-			"type": "shell",
-			"command": "hl",
-            "args": ["bin/main.hl", "fla/test.fla/test.xfl"],
-			"group": {
-				"kind": "build",
-				"isDefault": true
-			}
-		},
-		{
-			"label": "build",
-			"dependsOn": [
-				"build_hl",
-				"export_json"
-			],
-			"dependsOrder": "sequence"
 		}
 	]
 }

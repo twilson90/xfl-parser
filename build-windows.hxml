@@ -1,0 +1,4 @@
+-cp src
+-main test.TestImport
+-lib serializer
+-cpp bin/windows

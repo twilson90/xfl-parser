@@ -1,0 +1,8 @@
+-cp test
+-cp tools
+-lib serializer
+-lib xfl-parser
+-lib openfl
+-lib lime
+-hl bin/completion.hl
+# --macro serializer.macro.Serializable.buildAll(true)

@@ -3,8 +3,7 @@
         "**/export": true,
         "**/Export": true,
         "**/node_modules": true,
-        "**/bin": true,
-        "panel/": true
+        "**/bin": true
     },
     "search.exclude": {
         "**/node_modules": true,
