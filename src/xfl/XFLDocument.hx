@@ -839,6 +839,7 @@ class XFLTimeline extends XFLNode {
 	public var name:String;
 	public var layers:Array<XFLLayer>;
 	public var duration:Int;
+	public var meta:Map<String, Dynamic>;
 
 	public var frames(get, never):Array<XFLFrame>;
 	public var symbol(get, never):XFLSymbol;

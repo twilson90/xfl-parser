@@ -269,6 +269,13 @@ class XFLParser {
 			for (layerEl in el.node.layers.elements) {
 				if (_settings.excludeHiddenLayers && layerEl.has.visible && layerEl.att.visible == "false")
 					continue;
+				if (layerEl.att.name == "__HIDDEN__")
+					continue;
+				if (layerEl.att.name == "__META__") {
+					var meta = layerEl.node.frames.node.DOMFrame?.node.Actionscript?.node.script?.innerData;
+					timeline.meta = ExpressionParser.parse(meta);
+					continue;
+				}
 				var layer = parseLayer(timeline, layerEl);
 				layer.index = timeline.layers.length;
 				timeline.layers.push(layer);
@@ -598,6 +605,35 @@ class XFLParser {
 				var length = strokeEl.has.dash1 ? Std.parseInt(strokeEl.att.dash1) : 3;
 				var spacing = strokeEl.has.dash2 ? Std.parseInt(strokeEl.att.dash2) : 6;
 				strokeStyle.type = DASHED(length, spacing);
+			case "DottedStroke":
+				var dotSpace = strokeEl.has.dotSpace ? Std.parseInt(strokeEl.att.dotSpace) : 3;
+				strokeStyle.type = DOTTED(dotSpace);
+			case "RaggedStroke":
+				var pattern:XFLRaggedPattern = switch (strokeEl.has.pattern ? strokeEl.att.pattern : "") {
+					case "solid": SOLID;
+					case "simple": SIMPLE;
+					case "random": RANDOM;
+					case "dotted": DOTTED;
+					case "random dotted": RANDOM_DOTTED;
+					case "triple dotted": TRIPLE_DOTTED;
+					case "random triple dotted": RANDOM_TRIPLE_DOTTED;
+					default: SIMPLE;
+				}
+				var waveHeight:XFLRaggedWaveHeight = switch (strokeEl.has.waveHeight ? strokeEl.att.waveHeight : "") {
+					case "flat": FLAT;
+					case "wavy": WAVY;
+					case "very wavy": VERY_WAVY;
+					case "wild": WILD;
+					default: WAVY;
+				}
+				var waveLength:XFLRaggedWaveLength = switch (strokeEl.has.waveLength ? strokeEl.att.waveLength : "") {
+					case "very short": VERY_SHORT;
+					case "short": SHORT;
+					case "medium": MEDIUM;
+					case "long": LONG;
+					default: SHORT;
+				}
+				strokeStyle.type = RAGGED(pattern, waveHeight, waveLength);
 			case "HatchedStroke":
 				var thickness:XFLHatchedThickness = switch (strokeEl.has.thickness ? strokeEl.att.thickness : "") {
 					case "hairline": HAIRLINE;
@@ -665,35 +701,8 @@ class XFLParser {
 					default: SPARSE;
 				}
 				strokeStyle.type = STIPPLE(dotSize, variation, density);
-			case "RaggedStroke":
-				var pattern:XFLRaggedPattern = switch (strokeEl.has.pattern ? strokeEl.att.pattern : "") {
-					case "solid": SOLID;
-					case "simple": SIMPLE;
-					case "random": RANDOM;
-					case "dotted": DOTTED;
-					case "random dotted": RANDOM_DOTTED;
-					case "triple dotted": TRIPLE_DOTTED;
-					case "random triple dotted": RANDOM_TRIPLE_DOTTED;
-					default: SIMPLE;
-				}
-				var waveHeight:XFLRaggedWaveHeight = switch (strokeEl.has.waveHeight ? strokeEl.att.waveHeight : "") {
-					case "flat": FLAT;
-					case "wavy": WAVY;
-					case "very wavy": VERY_WAVY;
-					case "wild": WILD;
-					default: WAVY;
-				}
-				var waveLength:XFLRaggedWaveLength = switch (strokeEl.has.waveLength ? strokeEl.att.waveLength : "") {
-					case "very short": VERY_SHORT;
-					case "short": SHORT;
-					case "medium": MEDIUM;
-					case "long": LONG;
-					default: SHORT;
-				}
-				strokeStyle.type = RAGGED(pattern, waveHeight, waveLength);
-			case "DottedStroke":
-				var dotSpace = strokeEl.has.dotSpace ? Std.parseInt(strokeEl.att.dotSpace) : 3;
-				strokeStyle.type = DOTTED(dotSpace);
+			default:
+				strokeStyle.type = SOLID;
 		}
 		if (strokeEl.has.scaleMode) {
 			switch (strokeEl.att.scaleMode) {
@@ -1267,5 +1276,115 @@ class XFLParser {
 		}
 		#end
 		return base;
+	}
+}
+
+private class ExpressionParser {
+	// Static parser state
+	static var src:String;
+	static var i:Int;
+	static var len:Int;
+
+	public static function parse(source:String):Map<String, Dynamic> {
+		src = source;
+		i = 0;
+		len = src.length;
+
+		var result = new Map<String, Dynamic>();
+
+		while (i < len) {
+			skipSeparators();
+			if (i >= len)
+				break;
+
+			// --- read name (stops at whitespace or '=') ---
+			var nameStart = i;
+			while (i < len) {
+				var c = src.charCodeAt(i);
+				if (isWs(c) || c == '='.code)
+					break;
+				i++;
+			}
+			var name = src.substring(nameStart, i);
+
+			// --- expect '=' ---
+			while (i < len && isWs(src.charCodeAt(i)))
+				i++;
+			if (i >= len || src.charCodeAt(i) != '='.code) {
+				// malformed: skip to next statement terminator
+				while (i < len && !isTerm(src.charCodeAt(i)))
+					i++;
+				continue;
+			}
+			i++; // consume '='
+
+			while (i < len && isWs(src.charCodeAt(i)))
+				i++;
+
+			// --- parse value ---
+			var value:Dynamic;
+			if (i < len && src.charCodeAt(i) == '"'.code) {
+				// quoted string, may contain escapes and embedded newlines
+				i++;
+				var buf = new StringBuf();
+				while (i < len) {
+					var c = src.charCodeAt(i);
+					if (c == '\\'.code && i + 1 < len) {
+						buf.add(switch (src.charAt(i + 1)) {
+							case 'n': '\n';
+							case 'r': '\r';
+							case 't': '\t';
+							case '"': '"';
+							case '\\': '\\';
+							case other: other;
+						});
+						i += 2;
+					} else if (c == '"'.code) {
+						i++;
+						break;
+					} else {
+						buf.add(src.charAt(i));
+						i++;
+					}
+				}
+				value = buf.toString();
+			} else {
+				// bare token: ends at ';', newline, or end of input
+				var start = i;
+				while (i < len && !isTerm(src.charCodeAt(i)))
+					i++;
+				var raw = StringTools.trim(src.substring(start, i));
+				value = switch (raw) {
+					case "null": null;
+					case "true": true;
+					case "false": false;
+					case _:
+						var f = Std.parseFloat(raw);
+						(Math.isNaN(f) && raw != "NaN") ? raw : f;
+				}
+			}
+
+			if (name.length > 0)
+				result.set(name, value);
+		}
+		return result;
+	}
+
+	// --- static helpers ---
+
+	static inline function isWs(c:Int)
+		return c == ' '.code || c == '\t'.code;
+
+	static inline function isTerm(c:Int)
+		return c == ';'.code || c == '\n'.code || c == '\r'.code;
+
+	static function skipSeparators() {
+		while (i < len) {
+			var c = src.charCodeAt(i);
+			if (isTerm(c) || isWs(c))
+				i++;
+			else
+				break;
+		}
 	}
 }

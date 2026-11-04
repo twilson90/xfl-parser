@@ -19,8 +19,6 @@ import openfl.display.Scene;
 import openfl.display.Shape;
 import openfl.display.SimpleButton;
 import openfl.display.SpreadMethod;
-import openfl.display.VariablePointWidth;
-import openfl.display.VariablePointWidthMarker;
 import openfl.display.Sprite;
 import openfl.display.BlendMode;
 import openfl.display._internal.Context3DFill;
@@ -93,8 +91,6 @@ typedef BitmapMeta = {
 @:access(xfl.factory.IXFLElementDisplayObject)
 @:access(xfl.XFLDocument)
 class OpenFlFactory {
-	public var preCreateHandlers:Map<XFLElementType, (XFLElement) -> DisplayObject> = new Map();
-	public var postCreateHandlers:Map<IBitmapDrawableType, (DisplayObject) -> DisplayObject> = new Map();
 	public var symbolMetas:Map<Int, SymbolMeta> = null; // packed only
 	public var bitmapMetas:Map<Int, BitmapMeta> = null; // packed only
 
@@ -114,6 +110,9 @@ class OpenFlFactory {
 	private var _bitmapIdLookup:Map<BitmapData, Int> = new Map();
 	private var _caching:Bool = false;
 	private var _settings:OpenFlFactorySettings;
+	private var _beforeCreateHandlers:Map<XFLElementType, (XFLElement) -> DisplayObject> = new Map();
+	private var _afterCreateHandlers:Map<IBitmapDrawableType, (DisplayObject) -> DisplayObject> = new Map();
+	private var _metaHandlers:Map<String, (DisplayObject) -> DisplayObject> = new Map();
 
 	static private var tempMatrix:Matrix = new Matrix();
 	static private var tempColorTransform:ColorTransform = new ColorTransform();
@@ -367,6 +366,23 @@ class OpenFlFactory {
 		var movieClip = new MovieClip2();
 		var xflSymbol = getSymbolByName(name);
 		var timeline = new Timeline2(this, xflSymbol.timeline);
+		if (xflSymbol.timeline.meta != null) {
+			for (key => value in xflSymbol.timeline.meta) {
+				switch (key) {
+					case "__shader":
+						var shaderCls = Type.resolveClass(value);
+						if (shaderCls == null) {
+							trace('Shader not found: ' + value);
+						} else {
+							movieClip.shader = Type.createInstance(shaderCls, []);
+						}
+					default:
+						var handler = _metaHandlers.get(key);
+						if (handler != null)
+							handler(movieClip);
+				}
+			}
+		}
 		movieClip.attachTimeline(timeline);
 		movieClip.__xflDefinition = xflSymbol;
 		return movieClip;
@@ -408,13 +424,25 @@ class OpenFlFactory {
 		return bitmap;
 	}
 
+	public function addBeforeCreateHandler<T:XFLElement>(type:XFLElementType, handler:T->DisplayObject):Void {
+		_beforeCreateHandlers.set(type, cast handler);
+	}
+
+	public function addAfterCreateHandler<T:DisplayObject>(type:IBitmapDrawableType, handler:T->DisplayObject):Void {
+		_afterCreateHandlers.set(type, cast handler);
+	}
+
+	public function addMetaHandler<T:DisplayObject>(key:String, handler:T->DisplayObject):Void {
+		_metaHandlers.set(key, cast handler);
+	}
+
 	// =========================================================================
 	// Element construction
 	// =========================================================================
 
 	private function _createDisplayObjectFromXFLElement(element:XFLElement):DisplayObject {
 		var curr:DisplayObject = null;
-		var handler1 = preCreateHandlers.get(element.type);
+		var handler1 = _beforeCreateHandlers.get(element.type);
 		if (handler1 != null)
 			curr = handler1(element);
 		if (curr == null) {
@@ -541,23 +569,23 @@ class OpenFlFactory {
 									case ROUND: ROUND;
 									case BEVEL: BEVEL;
 								};
-								var variablePointWidth:VariablePointWidth = null;
-								if (strokeStyle.variablePointWidth != null) {
-									variablePointWidth = new VariablePointWidth([
-										for (marker in strokeStyle.variablePointWidth.markers)
-											new VariablePointWidthMarker(marker.position, marker.left, marker.right)
-									]);
-								}
+								// var variablePointWidth:VariablePointWidth = null;
+								// if (strokeStyle.variablePointWidth != null) {
+								// 	variablePointWidth = new VariablePointWidth([
+								// 		for (marker in strokeStyle.variablePointWidth.markers)
+								// 			new VariablePointWidthMarker(marker.position, marker.left, marker.right)
+								// 	]);
+								// }
 
 								g.moveTo(0, 0);
 								switch (fill.type) {
 									case SOLID:
 										var solidFill:XFLSolidFill = cast fill;
 										g.lineStyle(strokeStyle.weight, Utils.hexStringToInt(solidFill.color), solidFill.alpha, true, scaleMode, caps, joints,
-											strokeStyle.miterLimit, variablePointWidth);
+											strokeStyle.miterLimit);
 									case GRADIENT:
 										var gradientFill:XFLGradientFill = cast fill;
-										g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit, variablePointWidth);
+										g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit);
 										var gradientType:GradientType = switch (gradientFill.gradientType) {
 											case LINEAR: LINEAR;
 											case RADIAL: RADIAL;
@@ -580,13 +608,13 @@ class OpenFlFactory {
 										var bitmapFill:XFLBitmapFill = cast fill;
 										var bitmapData = _getBitmapData(getBitmapById(bitmapFill.bitmapId));
 										var matrix = _xflMatrixToOpenFlMatrix(bitmapFill.matrix, new Matrix());
-										g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit, variablePointWidth);
+										g.lineStyle(strokeStyle.weight, 0, 1, true, scaleMode, caps, joints, strokeStyle.miterLimit);
 										g.lineBitmapStyle(bitmapData, matrix, true, true);
 									default:
 								}
 								for (edge in xflShape.edges) {
 									if (edge.strokeStyle == i)
-										_drawContour(g, edge.segments, strokeStyle.type);
+										_drawContour(g, edge.segments, strokeStyle);
 								}
 								g.lineStyle();
 							}
@@ -631,7 +659,7 @@ class OpenFlFactory {
 					curr = displayObject;
 			}
 			cast(curr, IXFLElementDisplayObject).__xflElement = element;
-			var handler2 = postCreateHandlers.get(curr.__drawableType);
+			var handler2 = _afterCreateHandlers.get(curr.__drawableType);
 			if (handler2 != null)
 				curr = handler2(curr) ?? curr;
 		}
@@ -640,11 +668,12 @@ class OpenFlFactory {
 		return curr;
 	}
 
-	private function _drawContour(graphics:Graphics, segments:Array<XFLSegment>, ?type:XFLStrokeType) {
+	private function _drawContour(graphics:Graphics, segments:Array<XFLSegment>, ?style:XFLStrokeStyle) {
 		var position = OpenFlFactory.tempPoint;
 		position.setTo(Math.NaN, Math.NaN);
 
-		segments = StrokeStyleEvaluator.evaluate(segments, type);
+		if (style != null)
+			segments = StrokeStyleEvaluator.evaluate(segments, style.type, style.weight);
 
 		for (e in segments) {
 			switch (e) {

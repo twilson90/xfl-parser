@@ -17,6 +17,9 @@
 	<haxedef name="openfl_pool_events" />
 	<haxedef name="warn-var-shadowing" />
 
+	<!-- <haxeflag name="--macro" value="include('test.TestShader')"/> -->
+
+	<!-- <haxedef name="openfl_enable_gl_wireframe" /> -->
 	<!-- <haxedef name="openfl_disable_gl_graphics_cache" /> -->
 	<!-- <haxedef name="openfl_disable_gl_graphics_rebuild_curves_when_scaled" /> -->
 

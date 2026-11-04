@@ -2,380 +2,471 @@ package xfl;
 
 import xfl.XFLDocument;
 
-private typedef Point = {x:Float, y:Float};
-private typedef StrokeNode = {s:Float, x:Float, y:Float, tx:Float, ty:Float};
+private typedef Span = {a:Float, b:Float};
 
-private interface StrokePattern {
-	function getNextVisibilityBoundary(s:Float):Float;
-	function isVisible(s:Float):Bool;
-	function getOffset(s:Float):Float;
-	function getSampleInterval():Float;
-}
+// ============================================================================
+// Tuning — everything you'd want to tweak to match Flash lives here
+// ============================================================================
 
-private class DashedPattern implements StrokePattern {
-	var length:Float;
-	var spacing:Float;
-	var cycle:Float;
+private class Tuning {
+	// ---- output density ----
 
-	public function new(length:Float, spacing:Float) {
-		this.length = length;
-		this.spacing = spacing;
-		this.cycle = length + spacing;
-	}
+	/** Quadratic pieces per wave keyframe (half oscillation). 2 = old behaviour, 1 = half the segments. */
+	public static inline var PRECISION = 2.0;
 
-	public function getNextVisibilityBoundary(s:Float):Float {
-		var eps = 0.0001;
-		var mod = s % cycle;
+	/** Max piece length where there is no wave (only matters on curved bases). */
+	public static inline var FLAT_STEP = 64.0;
 
-		if (length == 0) {
-			if (mod < eps)
-				return s;
-			return s + (cycle - mod);
-		}
+	/** A piece whose midpoint is within this squared distance of its chord becomes a LINE. */
+	public static inline var FLAT_TOL_SQ = 1e-6;
 
-		if (mod < length) {
-			return s + (length - mod);
-		} else {
-			return s + (cycle - mod);
-		}
-	}
+	/** Each keyframe's height is amp * (KEY_MIN..1). Raise for more uniform waves, lower for more variety. */
+	public static inline var KEY_MIN = 0.0;
 
-	public function isVisible(s:Float):Bool {
-		if (length == 0) {
-			var mod = s % cycle;
-			return mod < 0.01 || mod > cycle - 0.01;
-		}
-		return (s % cycle) < length;
-	}
-
-	public function getOffset(s:Float):Float
-		return 0.0;
-
-	public function getSampleInterval():Float
-		return 2.0;
-}
-
-private class RaggedPattern implements StrokePattern {
-	var pattern:XFLRaggedPattern;
-	var waveHeight:XFLRaggedWaveHeight;
-	var waveLength:XFLRaggedWaveLength;
-
-	var amplitude:Float;
-	var waveStep:Float;
-
-	var onLen:Float;
-	var offLen:Float;
-	var cycle:Float;
-
-	public function new(pattern:XFLRaggedPattern, waveHeight:XFLRaggedWaveHeight, waveLength:XFLRaggedWaveLength, weight:Float) {
-		this.pattern = pattern;
-		this.waveHeight = waveHeight;
-		this.waveLength = waveLength;
-
-		amplitude = switch (waveHeight) {
-			case FLAT: 0.0;
-			case WAVY: 1.0 * Math.max(weight, 1.0);
-			case VERY_WAVY: 2.0 * Math.max(weight, 1.0);
-			case WILD: 4.0 * Math.max(weight, 1.0);
+	public static inline function waveAmplitude(h:XFLRaggedWaveHeight):Float
+		return switch (h) {
+			case WAVY: 0.25;
+			case VERY_WAVY: 0.5;
+			case WILD: 0.75;
 			default: 0.0;
 		};
 
-		waveStep = switch (waveLength) {
-			case VERY_SHORT: 15.0;
-			case SHORT: 30.0;
-			case MEDIUM: 60.0;
-			case LONG: 120.0;
-			default: 30.0;
+	// ---- wave length: full oscillation period (x weight) ----
+	public static inline function wavePeriod(l:XFLRaggedWaveLength):Float
+		return 2 * switch (l) {
+			case VERY_SHORT: 1;
+			case SHORT: 2;
+			case MEDIUM: 3;
+			case LONG: 4;
+			default: 2;
 		};
 
-		onLen = waveStep;
-		offLen = waveStep * 0.3;
-		cycle = onLen + offLen;
+	/** Random +/- variation of the wave period per contour (0 = none). */
+	public static inline var PERIOD_JITTER = 0.0;
+
+	// ---- breaks ----
+
+	/** Median span before a break (x weight). 15 -> 300 at w=20 SHORT. */
+	public static inline function spanMedian(l:XFLRaggedWaveLength):Float
+		return switch (l) {
+			case VERY_SHORT: 7.5;
+			case SHORT: 15.0;
+			case MEDIUM: 30.0;
+			case LONG: 60.0;
+			default: 15.0;
+		};
+
+	/** Span = median * (1 +/- jitter). 1/3 -> 200..400 around a 300 median. */
+	public static inline var SPAN_JITTER = 1.0 / 3.0;
+
+	public static inline var SPAN_JITTER_RANDOM = 0.6;
+
+	/** Gap length (x weight). Keep above 1.0 or round caps will close it. */
+	public static inline var GAP = 1.05;
+
+	/** Leftover after the last gap shorter than this fraction of the median is merged into the last span. */
+	public static inline var STUB_FRACTION = 0.25;
+
+	/** Wave fades to zero over this distance at each span end (x weight). 0 = no taper. */
+	public static inline var TAPER = 1.5;
+
+	// ---- misc ----
+	public static inline var MIN_WEIGHT = 0.1;
+	public static inline var MIN_DASH = 0.01;
+}
+
+// ============================================================================
+// Noise / Rng — deterministic, stateless hash noise
+// ============================================================================
+
+private class Noise {
+	public static inline function hash(k:Int):Int {
+		var x = k * 0x45D9F3B;
+		x = ((x >>> 16) ^ x) * 0x45D9F3B;
+		x = ((x >>> 16) ^ x) * 0x45D9F3B;
+		return (x >>> 16) ^ x;
 	}
 
-	public function getNextVisibilityBoundary(s:Float):Float {
-		if (pattern == SOLID || pattern == TRIPLE_DOTTED || pattern == RANDOM_TRIPLE_DOTTED) {
-			return Math.POSITIVE_INFINITY;
-		}
-		if (pattern == RANDOM || pattern == RANDOM_DOTTED) {
-			return (Math.floor(s / waveStep) + 1) * waveStep;
-		}
+	/** [0, 1). Note the Float literal: 0x80000000 as an Int is NEGATIVE in Haxe. */
+	public static inline function unit(k:Int):Float
+		return (hash(k) & 0x7FFFFFFF) / 2147483648.0;
+}
 
-		var nextOn = Math.ceil(s / cycle) * cycle;
-		var nextOff = Math.ceil((s - onLen) / cycle) * cycle + onLen;
-		var eps = 0.0001;
-		if (nextOn <= s + eps)
-			nextOn += cycle;
-		if (nextOff <= s + eps)
-			nextOff += cycle;
-		return Math.min(nextOn, nextOff);
+private class Rng {
+	var state:Int;
+
+	public function new(seed:Int)
+		state = seed;
+
+	public function next():Float {
+		state += -1640531527; // 0x9E3779B9
+		return Noise.unit(state);
 	}
 
-	public function isVisible(s:Float):Bool {
-		return switch (pattern) {
-			case SOLID: true;
-			case SIMPLE, DOTTED: (s % cycle) < onLen;
-			case RANDOM, RANDOM_DOTTED: hash01(Math.floor(s / waveStep)) > 0.2;
-			case TRIPLE_DOTTED, RANDOM_TRIPLE_DOTTED: true;
-			default: true;
-		}
-	}
-
-	public function getOffset(s:Float):Float {
-		if (amplitude == 0.0)
-			return 0.0;
-		var freq = 1.0 / waveStep;
-		var n = _valueNoise(s * freq);
-		var disp = (n * 2 - 1) * amplitude;
-
-		if (waveHeight == WILD) {
-			var n2 = _valueNoise(s * freq * 4.0 + 13.37);
-			disp += (n2 * 2 - 1) * (amplitude * 0.5);
-		}
-		return disp;
-	}
-
-	public function getSampleInterval():Float {
-		return waveStep;
-	}
-
-	static inline function hash01(k:Int):Float {
-		var x = k * 0x2545F491;
-		x = ((x >>> 16) ^ x) * 0x45d9f3b;
-		x = ((x >>> 16) ^ x) * 0x45d9f3b;
-		x = (x >>> 16) ^ x;
-		return (x & 0x7FFFFFFF) / 0x80000000;
-	}
-
-	static function _valueNoise(x:Float):Float {
-		var i = Math.floor(x);
-		var f = x - i;
-		var u = f * f * (3 - 2 * f);
-		return hash01(Std.int(i)) * (1 - u) + hash01(Std.int(i) + 1) * u;
+	public function nextInt():Int {
+		state += -1640531527;
+		return Noise.hash(state);
 	}
 }
 
 // ============================================================================
-// Geometry — Evaluates the original curve directly without flattening
+// Style — every tunable number lives here
 // ============================================================================
 
-private typedef SegmentData = {
-	seg:XFLSegment,
-	startS:Float,
-	endS:Float,
-	len:Float
-};
+private class Style {
+	public var gap = 0.0; // 0 = unbroken
+	public var spanMedian = 0.0;
+	public var spanJitter = 0.0;
+	public var amplitude = 0.0;
+	public var keySpacing = 1.0;
+	public var wild = false;
+	public var taper = 0.0;
+	public var step = Tuning.FLAT_STEP;
 
-class ContourWalker {
-	var segments:Array<SegmentData>;
+	public function new() {}
 
-	public var totalLen:Float;
+	public static function dashed(len:Float, gap:Float):Style {
+		var s = new Style();
+		s.spanMedian = Math.max(len, Tuning.MIN_DASH);
+		s.gap = gap;
+		return s;
+	}
 
-	public function new(segments:Array<XFLSegment>) {
-		this.segments = [];
+	public static function ragged(pattern:XFLRaggedPattern, height:XFLRaggedWaveHeight, length:XFLRaggedWaveLength, weight:Float, rng:Rng):Style {
+		var w = Math.max(weight, Tuning.MIN_WEIGHT);
+		var s = new Style();
+
+		s.amplitude = w * Tuning.waveAmplitude(height);
+		s.wild = height == WILD;
+
+		var period = w * Tuning.wavePeriod(length) * (1.0 + Tuning.PERIOD_JITTER * (rng.next() * 2 - 1));
+		s.keySpacing = Math.max(period * 0.5, 0.5);
+		s.taper = w * Tuning.TAPER;
+
+		if (s.amplitude > 0) {
+			s.step = s.keySpacing / Tuning.PRECISION;
+		}
+
+		s.spanMedian = w * Tuning.spanMedian(length);
+		s.spanJitter = Tuning.SPAN_JITTER;
+		s.gap = w * Tuning.GAP;
+
+		switch (pattern) {
+			case SOLID:
+				s.gap = 0.0;
+			case RANDOM, RANDOM_DOTTED:
+				s.spanJitter = Tuning.SPAN_JITTER_RANDOM;
+			default:
+		}
+		return s;
+	}
+
+	public function layout(length:Float, rng:Rng):Array<Span> {
+		if (gap <= 0)
+			return [{a: 0.0, b: length}];
+
+		var out:Array<Span> = [];
 		var s = 0.0;
-		for (seg in segments) {
-			var len = _calcLength(seg);
-			if (len < 0.0001)
+		while (s < length - StrokeStyleEvaluator.EPSILON) {
+			var len = Math.max(Tuning.MIN_DASH, spanMedian * (1.0 + spanJitter * (rng.next() * 2 - 1)));
+			var b = s + len;
+			if (spanJitter > 0 && length - (b + gap) < spanMedian * Tuning.STUB_FRACTION)
+				b = length;
+			b = Math.min(b, length);
+			out.push({a: s, b: b});
+			s = b + gap;
+		}
+		return out;
+	}
+}
+
+// ============================================================================
+// Wave — smooth, zero-mean displacement as a function of arclength
+// ============================================================================
+
+private class Wave {
+	var amp:Float;
+	var spacing:Float;
+	var phase:Float;
+	var seed:Int;
+	var wild:Bool;
+
+	public function new(style:Style, rng:Rng) {
+		amp = style.amplitude;
+		spacing = style.keySpacing;
+		wild = style.wild;
+		seed = rng.nextInt();
+		phase = rng.next() * spacing;
+	}
+
+	public function at(s:Float):Float {
+		if (amp == 0.0)
+			return 0.0;
+		var x = s + phase;
+		var v = _octave(x, spacing, amp, seed, true);
+		return v;
+	}
+
+	/** Cosine-interpolated random keyframes. */
+	static function _octave(x:Float, spacing:Float, amp:Float, seed:Int, alternate:Bool):Float {
+		var u = x / spacing;
+		var k = Math.floor(u);
+		var t = 0.5 - 0.5 * Math.cos(Math.PI * (u - k));
+		var v0 = _key(k, amp, seed, alternate);
+		var v1 = _key(k + 1, amp, seed, alternate);
+		return v0 + (v1 - v0) * t;
+	}
+
+	/** Alternating sign guarantees the wave crosses the baseline every keyframe. */
+	static inline function _key(k:Int, amp:Float, seed:Int, alternate:Bool):Float {
+		var r = Noise.unit(seed + k * 0x1B873593);
+		return alternate ? ((k & 1) == 0 ? 1.0 : -1.0) * amp * (Tuning.KEY_MIN + (1.0 - Tuning.KEY_MIN) * r) : amp * (r * 2 - 1);
+	}
+}
+
+// ============================================================================
+// ArcLengthCurve — a polycurve parametrized by true arclength
+// ============================================================================
+
+private class Frame {
+	public var x = 0.0;
+	public var y = 0.0;
+	public var tx = 1.0; // unit tangent
+	public var ty = 0.0;
+
+	public function new() {}
+}
+
+private class Piece {
+	public var seg:XFLSegment;
+	public var start:Float;
+	public var len:Float;
+	public var lut:Array<Float>; // cumulative length at t = i/N (curves only)
+
+	public function new(seg:XFLSegment, start:Float, len:Float, lut:Array<Float>) {
+		this.seg = seg;
+		this.start = start;
+		this.len = len;
+		this.lut = lut;
+	}
+}
+
+private class ArcLengthCurve {
+	static inline var N = 16;
+
+	var pieces:Array<Piece> = [];
+
+	public var length(default, null):Float;
+
+	public function new(input:Array<XFLSegment>) {
+		var s = 0.0;
+		for (seg in input) {
+			var lut:Array<Float> = null;
+			var len:Float;
+			switch (seg) {
+				case LINE(x0, y0, x1, y1):
+					var dx = x1 - x0, dy = y1 - y0;
+					len = Math.sqrt(dx * dx + dy * dy);
+				case CURVE(x0, y0, cx, cy, x1, y1):
+					lut = [0.0];
+					var px = x0, py = y0;
+					for (i in 1...N + 1) {
+						var t = i / N, mt = 1 - t;
+						var x = mt * mt * x0 + 2 * mt * t * cx + t * t * x1;
+						var y = mt * mt * y0 + 2 * mt * t * cy + t * t * y1;
+						var dx = x - px, dy = y - py;
+						lut.push(lut[i - 1] + Math.sqrt(dx * dx + dy * dy));
+						px = x;
+						py = y;
+					}
+					len = lut[N];
+			}
+			if (len < StrokeStyleEvaluator.EPSILON)
 				continue;
-			this.segments.push({
-				seg: seg,
-				startS: s,
-				endS: s + len,
-				len: len
-			});
+			pieces.push(new Piece(seg, s, len, lut));
 			s += len;
 		}
-		totalLen = s;
+		length = s;
 	}
 
-	function _calcLength(seg:XFLSegment):Float {
-		switch (seg) {
-			case LINE(x0, y0, x1, y1):
-				var dx = x1 - x0;
-				var dy = y1 - y0;
-				return Math.sqrt(dx * dx + dy * dy);
-			case CURVE(x0, y0, cx, cy, x1, y1):
-				var len = 0.0;
-				var prevX = x0;
-				var prevY = y0;
-				var N = 10;
-				for (i in 1...(N + 1)) {
-					var t = i / N;
-					var mt = 1 - t;
-					var x = mt * mt * x0 + 2 * mt * t * cx + t * t * x1;
-					var y = mt * mt * y0 + 2 * mt * t * cy + t * t * y1;
-					var dx = x - prevX;
-					var dy = y - prevY;
-					len += Math.sqrt(dx * dx + dy * dy);
-					prevX = x;
-					prevY = y;
-				}
-				return len;
-		}
-	}
-
-	public function getPointAndTangent(s:Float):{
-		x:Float,
-		y:Float,
-		tx:Float,
-		ty:Float
-	} {
-		if (s < 0)
-			s = 0;
-		if (s > totalLen)
-			s = totalLen;
-
-		var lo = 0, hi = segments.length - 1;
+	function _pieceAt(s:Float):Piece {
+		var lo = 0, hi = pieces.length - 1;
 		while (lo < hi) {
 			var mid = (lo + hi + 1) >> 1;
-			if (segments[mid].startS <= s)
+			if (pieces[mid].start <= s)
 				lo = mid;
 			else
 				hi = mid - 1;
 		}
+		return pieces[lo];
+	}
 
-		var data = segments[lo];
-		var localS = s - data.startS;
-		var t = data.len > 0.0001 ? localS / data.len : 0.0;
+	/** End of the base segment containing s: pieces shouldn't straddle joins. */
+	public function nextJoin(s:Float):Float {
+		var p = _pieceAt(s);
+		return p.start + p.len;
+	}
 
-		switch (data.seg) {
+	public function at(s:Float, out:Frame):Void {
+		s = Math.max(0.0, Math.min(s, length));
+		var p = _pieceAt(s);
+		var local = s - p.start;
+
+		switch (p.seg) {
 			case LINE(x0, y0, x1, y1):
-				var x = x0 + (x1 - x0) * t;
-				var y = y0 + (y1 - y0) * t;
-				var dx = x1 - x0;
-				var dy = y1 - y0;
-				var len = Math.sqrt(dx * dx + dy * dy);
-				var tx = len > 0.0001 ? dx / len : 1.0;
-				var ty = len > 0.0001 ? dy / len : 0.0;
-				return {
-					x: x,
-					y: y,
-					tx: tx,
-					ty: ty
-				};
+				var t = local / p.len;
+				out.x = x0 + (x1 - x0) * t;
+				out.y = y0 + (y1 - y0) * t;
+				out.tx = (x1 - x0) / p.len;
+				out.ty = (y1 - y0) / p.len;
+
 			case CURVE(x0, y0, cx, cy, x1, y1):
+				var t = _tAt(p.lut, local);
 				var mt = 1 - t;
-				var x = mt * mt * x0 + 2 * mt * t * cx + t * t * x1;
-				var y = mt * mt * y0 + 2 * mt * t * cy + t * t * y1;
+				out.x = mt * mt * x0 + 2 * mt * t * cx + t * t * x1;
+				out.y = mt * mt * y0 + 2 * mt * t * cy + t * t * y1;
 				var dx = 2 * mt * (cx - x0) + 2 * t * (x1 - cx);
 				var dy = 2 * mt * (cy - y0) + 2 * t * (y1 - cy);
-				var len = Math.sqrt(dx * dx + dy * dy);
-				var tx = len > 0.0001 ? dx / len : 1.0;
-				var ty = len > 0.0001 ? dy / len : 0.0;
-				return {
-					x: x,
-					y: y,
-					tx: tx,
-					ty: ty
-				};
-		}
-	}
-}
-
-class ArclengthWalker {
-	public static function apply(walker:ContourWalker, pattern:StrokePattern):Array<XFLSegment> {
-		var totalLen = walker.totalLen;
-		if (totalLen < 0.0001)
-			return [];
-
-		var samples:Array<Float> = [0.0];
-		var s = 0.0;
-		var sampleInterval = pattern.getSampleInterval();
-		var eps = 0.0001;
-
-		while (s < totalLen - eps) {
-			var nextSample = s + sampleInterval;
-			var nextBoundary = pattern.getNextVisibilityBoundary(s);
-			var next = Math.min(totalLen, Math.min(nextSample, nextBoundary));
-			samples.push(next);
-
-			if (nextBoundary <= s + eps) {
-				s += eps;
-			} else {
-				s = next;
-			}
-		}
-
-		if (pattern.getNextVisibilityBoundary(totalLen) == totalLen) {
-			samples.push(totalLen);
-		}
-
-		var nodes:Array<StrokeNode> = [];
-		for (i in 0...samples.length) {
-			var s = samples[i];
-			var pt = walker.getPointAndTangent(s);
-
-			var offset = 0.0;
-			if (i > 0 && i < samples.length - 1) {
-				offset = pattern.getOffset(s);
-			}
-
-			nodes.push({
-				s: s,
-				x: pt.x - pt.ty * offset,
-				y: pt.y + pt.tx * offset,
-				tx: pt.tx,
-				ty: pt.ty
-			});
-		}
-
-		var result:Array<XFLSegment> = [];
-		for (i in 1...nodes.length) {
-			var a = nodes[i - 1];
-			var b = nodes[i];
-			var midS = (a.s + b.s) * 0.5;
-
-			if (pattern.isVisible(midS)) {
-				var dist = Math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
-
-				// If there's no displacement, use a straight LINE.
-				// This also cleanly handles zero-length dots (dist < 0.001).
-				if (dist < 0.001 || pattern.getOffset(midS) == 0.0) {
-					result.push(LINE(a.x, a.y, b.x, b.y));
+				var d = Math.sqrt(dx * dx + dy * dy);
+				if (d > StrokeStyleEvaluator.EPSILON) {
+					out.tx = dx / d;
+					out.ty = dy / d;
 				} else {
-					// Calculate the exact midpoint on the displaced curve
-					var pt = walker.getPointAndTangent(midS);
-					var offset = pattern.getOffset(midS);
-					var mx = pt.x - pt.ty * offset;
-					var my = pt.y + pt.tx * offset;
-
-					// Control point C = 2*M - 0.5*A - 0.5*B (Perfect quadratic Bezier fit)
-					var cpX = 2 * mx - 0.5 * a.x - 0.5 * b.x;
-					var cpY = 2 * my - 0.5 * a.y - 0.5 * b.y;
-
-					result.push(CURVE(a.x, a.y, cpX, cpY, b.x, b.y));
+					out.tx = 1.0;
+					out.ty = 0.0;
 				}
-			}
 		}
+	}
 
-		return result;
+	/** Invert the length table: distance along the segment -> bezier t. */
+	static function _tAt(lut:Array<Float>, local:Float):Float {
+		var lo = 0, hi = N - 1;
+		while (lo < hi) {
+			var mid = (lo + hi + 1) >> 1;
+			if (lut[mid] <= local)
+				lo = mid;
+			else
+				hi = mid - 1;
+		}
+		var span = lut[lo + 1] - lut[lo];
+		var f = span > 0 ? (local - lut[lo]) / span : 0.0;
+		return (lo + Math.min(f, 1.0)) / N;
 	}
 }
+
+// ============================================================================
+// StrokeStyleEvaluator — split, layout, emit
+// ============================================================================
 
 class StrokeStyleEvaluator {
-	public static function evaluate(segments:Array<XFLSegment>, type:XFLStrokeType, weight:Float = 1.0):Array<XFLSegment> {
-		var pattern:StrokePattern = null;
-		if (type != null) {
-			switch (type) {
-				case DASHED(length, spacing):
-					pattern = new DashedPattern(length, spacing);
-				case DOTTED(dotSpace):
-					pattern = new DashedPattern(0.0, dotSpace);
-				case RAGGED(pat, wh, wl):
-					pattern = new RaggedPattern(pat, wh, wl, weight);
-				// case HATCHED(th, sp, ji, r, c, l):
-				// 	pattern = new HatchedPattern(th, sp, ji, r, c, l, weight);
-				// case STIPPLE(d, v, den):
-				// 	pattern = new StipplePattern(d, v, den, weight);
-				default:
-			};
-		}
+	public static inline var EPSILON = 0.0001;
 
-		if (pattern == null)
+	/** Gap between segments larger than this = new contour. */
+	static inline var JOIN_EPSILON = 0.001;
+
+	/** Pass a seed for repeatable output; omit for a fresh random look. */
+	public static function evaluate(segments:Array<XFLSegment>, type:XFLStrokeType, weight:Float = 1.0, seed:Null<Int> = null):Array<XFLSegment> {
+		var rng = new Rng(seed != null ? seed : Std.random(0x7FFFFFFF));
+		var style = _createStyle(type, weight, rng);
+		if (style == null)
 			return segments;
 
-		var walker = new ContourWalker(segments);
-		return ArclengthWalker.apply(walker, pattern);
+		var out:Array<XFLSegment> = [];
+		for (contour in _splitAtGaps(segments)) {
+			var curve = new ArcLengthCurve(contour);
+			if (curve.length < EPSILON)
+				continue;
+			var wave = new Wave(style, rng);
+			for (span in style.layout(curve.length, rng))
+				_emitSpan(curve, wave, style, span.a, span.b, out);
+		}
+		return out;
+	}
+
+	static function _createStyle(type:XFLStrokeType, weight:Float, rng:Rng):Style {
+		if (type == null)
+			return null;
+		return switch (type) {
+			case DASHED(len, gap): Style.dashed(len, gap);
+			case DOTTED(gap): Style.dashed(0.0, gap);
+			case RAGGED(p, wh, wl): Style.ragged(p, wh, wl, weight, rng);
+			default: null;
+		};
+	}
+
+	// ---- emit one visible span as a chain of quadratic beziers ----
+
+	static function _emitSpan(curve:ArcLengthCurve, wave:Wave, style:Style, a:Float, b:Float, out:Array<XFLSegment>):Void {
+		var taper = Math.min(style.taper, (b - a) * 0.5);
+		var fA = new Frame(), fB = new Frame(), fM = new Frame();
+
+		var s0 = a;
+		_sample(curve, wave, a, b, taper, s0, fA);
+
+		while (s0 < b - EPSILON) {
+			var s1 = Math.min(Math.min(s0 + style.step, b), curve.nextJoin(s0));
+			_sample(curve, wave, a, b, taper, s1, fB);
+			_sample(curve, wave, a, b, taper, (s0 + s1) * 0.5, fM);
+
+			var mx = (fA.x + fB.x) * 0.5, my = (fA.y + fB.y) * 0.5;
+			var dx = fM.x - mx, dy = fM.y - my;
+			out.push(dx * dx + dy * dy < Tuning.FLAT_TOL_SQ ? LINE(fA.x, fA.y, fB.x, fB.y) : CURVE(fA.x, fA.y, 2 * fM.x - mx, 2 * fM.y - my, fB.x, fB.y));
+
+			var t = fA;
+			fA = fB;
+			fB = t;
+			s0 = s1;
+		}
+	}
+
+	/** Point on the curve at s, pushed sideways by the (tapered) wave. */
+	static inline function _sample(curve:ArcLengthCurve, wave:Wave, a:Float, b:Float, taper:Float, s:Float, out:Frame):Void {
+		curve.at(s, out);
+		var off = wave.at(s) * _envelope(Math.min(s - a, b - s), taper);
+		out.x -= out.ty * off;
+		out.y += out.tx * off;
+	}
+
+	static inline function _envelope(distFromEnd:Float, taper:Float):Float {
+		if (taper <= 0)
+			return 1.0;
+		var d = Math.max(0.0, Math.min(distFromEnd / taper, 1.0));
+		return d * d * (3 - 2 * d);
+	}
+
+	// ---- split into contours ----
+
+	static function _splitAtGaps(segments:Array<XFLSegment>):Array<Array<XFLSegment>> {
+		var runs:Array<Array<XFLSegment>> = [];
+		var run:Array<XFLSegment> = [];
+		var px = 0.0, py = 0.0, hasPrev = false;
+
+		for (seg in segments) {
+			var sx:Float, sy:Float, ex:Float, ey:Float;
+			switch (seg) {
+				case LINE(x0, y0, x1, y1):
+					sx = x0;
+					sy = y0;
+					ex = x1;
+					ey = y1;
+				case CURVE(x0, y0, _, _, x1, y1):
+					sx = x0;
+					sy = y0;
+					ex = x1;
+					ey = y1;
+			}
+			var dx = px - sx, dy = py - sy;
+			if (hasPrev && dx * dx + dy * dy > JOIN_EPSILON * JOIN_EPSILON) {
+				runs.push(run);
+				run = [];
+			}
+			run.push(seg);
+			px = ex;
+			py = ey;
+			hasPrev = true;
+		}
+		if (run.length > 0)
+			runs.push(run);
+		return runs;
 	}
 }
