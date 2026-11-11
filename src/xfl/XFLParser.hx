@@ -1210,10 +1210,13 @@ class XFLParser {
 	}
 
 	public function getMediaData(media:XFLMedia):Bytes {
+		#if sys
 		var path = Path.join([_document.libraryDirectory, media.href]);
 		if (FileSystem.exists(path))
 			return File.getBytes(path);
 		return recoverMedia(media);
+		#end
+		return null;
 	}
 
 	public function recoverMedia(media:XFLMedia):Bytes {

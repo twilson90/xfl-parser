@@ -1,16 +1,18 @@
 package xfl.factory;
 
-import lime.graphics.Image;
 import haxe.io.Bytes;
 import haxe.zip.Compress;
 import haxe.zip.Uncompress;
+import lime.graphics.Image;
 import openfl.display.Bitmap;
 import openfl.display.BitmapData;
+import openfl.display.BlendMode;
 import openfl.display.CapsStyle;
 import openfl.display.DisplayObject;
 import openfl.display.FrameLabel;
 import openfl.display.GradientType;
 import openfl.display.Graphics;
+import openfl.display.IBitmapDrawable;
 import openfl.display.InterpolationMethod;
 import openfl.display.JointStyle;
 import openfl.display.LineScaleMode;
@@ -20,15 +22,14 @@ import openfl.display.Shape;
 import openfl.display.SimpleButton;
 import openfl.display.SpreadMethod;
 import openfl.display.Sprite;
-import openfl.display.BlendMode;
+import openfl.display.Stage;
+import openfl.display.Tilemap;
+import openfl.media.Video;
 import openfl.display._internal.Context3DFill;
 import openfl.display._internal.Context3DGraphics;
 import openfl.display._internal.Context3DGraphicsBuffer;
-import openfl.display._internal.IBitmapDrawableType;
 import openfl.display._internal.DrawCommandBuffer;
-import openfl.utils._internal.FastHash;
-import openfl.utils._internal.Float32Array;
-import openfl.utils._internal.IndexArray;
+import openfl.display._internal.IBitmapDrawableType;
 import openfl.filters.BevelFilter;
 import openfl.filters.BitmapFilter;
 import openfl.filters.BlurFilter;
@@ -40,9 +41,12 @@ import openfl.geom.Point;
 import openfl.geom.Rectangle;
 import openfl.text.TextField;
 import openfl.text.TextFormat;
+import openfl.utils.ByteArray;
+import openfl.utils._internal.FastHash;
+import openfl.utils._internal.Float32Array;
+import openfl.utils._internal.IndexArray;
 import serializer.Serializer;
 import xfl.XFLDocument;
-import openfl.utils.ByteArray;
 
 using StringTools;
 
@@ -82,6 +86,7 @@ typedef BitmapMeta = {
 @:access(openfl.utils.ByteArrayData)
 @:access(openfl.display._internal.Context3DGraphicsBuffer)
 @:access(openfl.display.DisplayObject)
+@:access(openfl.display.IBitmapDrawable)
 @:access(openfl.display.Graphics)
 @:access(openfl.display.BitmapData)
 @:access(openfl.text.Font)
@@ -182,6 +187,7 @@ class OpenFlFactory {
 	// =========================================================================
 
 	public function bake(?opts:BundleOptions):Bytes {
+		#if !flash
 		// Make sure every bitmap is resolved so _bitmapIdLookup is complete.
 		for (bitmap in _getAllBitmaps())
 			_getBitmapData(bitmap);
@@ -237,6 +243,9 @@ class OpenFlFactory {
 		s.writeValue(bitmapMetas);
 		s.writeValue(packets);
 		return s.serialize();
+		#else
+		return null;
+		#end
 	}
 
 	// =========================================================================
@@ -358,7 +367,7 @@ class OpenFlFactory {
 			}
 		}
 		var button = new SimpleButton2(upState, overState, downState, hitTestState);
-		button.__xflDefinition = xflSymbol;
+		@:privateAccess button.__xflDefinition = xflSymbol;
 		return button;
 	}
 
@@ -384,7 +393,7 @@ class OpenFlFactory {
 			}
 		}
 		movieClip.attachTimeline(timeline);
-		movieClip.__xflDefinition = xflSymbol;
+		@:privateAccess movieClip.__xflDefinition = xflSymbol;
 		return movieClip;
 	}
 
@@ -393,7 +402,7 @@ class OpenFlFactory {
 		var xflSymbol = getSymbolByName(name);
 		var timeline = new Timeline2(this, xflSymbol.timeline);
 		timeline.initializeSprite(sprite);
-		sprite.__xflDefinition = xflSymbol;
+		@:privateAccess sprite.__xflDefinition = xflSymbol;
 		return sprite;
 	}
 
@@ -413,14 +422,14 @@ class OpenFlFactory {
 			default: LOOP;
 		};
 		movieClip.attachTimeline(timeline);
-		movieClip.__xflDefinition = xflSymbol;
+		@:privateAccess movieClip.__xflDefinition = xflSymbol;
 		return movieClip;
 	}
 
 	public function createBitmap(name:String):Bitmap {
 		var xflBitmap = getBitmapByName(name);
 		var bitmap = new Bitmap2(_getBitmapData(xflBitmap));
-		bitmap.__xflDefinition = xflBitmap;
+		@:privateAccess bitmap.__xflDefinition = xflBitmap;
 		return bitmap;
 	}
 
@@ -461,18 +470,8 @@ class OpenFlFactory {
 					if (xflSymbol.scale9Grid != null)
 						curr.scale9Grid = _xflRectToOpenFlRect(xflSymbol.scale9Grid, tempRect);
 					if (xflSymbolInstance.exportAsBitmap) {
-						if (element.bitmap == null) {
-							var m = Matrix.__pool.get();
-							var r = Rectangle.__pool.get();
-							curr.__getBounds(r, m);
-							var bd = new BitmapData(Math.ceil(r.width), Math.ceil(r.height), true, 0);
-							m.tx = -r.x;
-							m.ty = -r.y;
-							bd.draw(curr, m);
-							element.bitmap = new ExportBitmap(bd, r.x, r.y);
-							Matrix.__pool.release(m);
-							Rectangle.__pool.release(r);
-						}
+						if (element.bitmap == null)
+							element.bitmap = _exportAsBitmap(curr);
 						var eb:ExportBitmap = element.bitmap;
 						var spr = new Sprite2();
 						var bitmap = new Bitmap(eb.bitmap);
@@ -500,12 +499,13 @@ class OpenFlFactory {
 
 					if (!_caching && xflShape.buffer != null) {
 						var buffer:ShapeBuffer = xflShape.buffer;
-						g.__cachedBuffer = buffer.cachedBuffer;
-						g.__commands = buffer.commands;
+						buffer.applyToGraphics(g);
 					} else {
 						if (xflShape.fillStyles != null) {
+							#if !flash
 							if (xflShape.winding == NON_ZERO)
 								g.setWinding(NON_ZERO);
+							#end
 							for (i in 0...xflShape.fillStyles.length) {
 								var fillStyle = xflShape.fillStyles[i];
 								var fill = fillStyle.fill;
@@ -532,7 +532,7 @@ class OpenFlFactory {
 										var colors = gradientFill.colors.map((c) -> Utils.hexStringToInt(c));
 										var alphas = gradientFill.alphas;
 										var ratios = gradientFill.ratios.map((r) -> Std.int(r * 255));
-										g.beginGradientFill(gradientType, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
+										g.beginGradientFill(gradientType, cast colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
 									case BITMAP:
 										var xflBitmapFill:XFLBitmapFill = cast fill;
 										var xflBitmap = getBitmapById(xflBitmapFill.bitmapId);
@@ -603,7 +603,7 @@ class OpenFlFactory {
 										var alphas = gradientFill.alphas;
 										var ratios = gradientFill.ratios.map((r) -> Std.int(r * 255));
 										var matrix = _xflMatrixToOpenFlMatrix(gradientFill.matrix, new Matrix());
-										g.lineGradientStyle(gradientType, colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
+										g.lineGradientStyle(gradientType, cast colors, alphas, ratios, matrix, spreadMethod, interpolationMethod);
 									case BITMAP:
 										var bitmapFill:XFLBitmapFill = cast fill;
 										var bitmapData = _getBitmapData(getBitmapById(bitmapFill.bitmapId));
@@ -659,13 +659,57 @@ class OpenFlFactory {
 					curr = displayObject;
 			}
 			cast(curr, IXFLElementDisplayObject).__xflElement = element;
-			var handler2 = _afterCreateHandlers.get(curr.__drawableType);
+			var handler2 = _afterCreateHandlers.get(_getDrawableType(curr));
 			if (handler2 != null)
 				curr = handler2(curr) ?? curr;
 		}
 		if (curr != null)
 			_applyElementAttributes(curr, element);
 		return curr;
+	}
+
+	private function _getDrawableType(displayObject:IBitmapDrawable):IBitmapDrawableType {
+		#if flash
+		if (Std.isOfType(displayObject, BitmapData))
+			return BITMAP_DATA;
+		if (Std.isOfType(displayObject, Bitmap))
+			return BITMAP;
+		if (Std.isOfType(displayObject, Shape))
+			return SHAPE;
+		if (Std.isOfType(displayObject, Sprite))
+			return SPRITE;
+		if (Std.isOfType(displayObject, Stage))
+			return STAGE;
+		if (Std.isOfType(displayObject, SimpleButton))
+			return SIMPLE_BUTTON;
+		if (Std.isOfType(displayObject, TextField))
+			return TEXT_FIELD;
+		if (Std.isOfType(displayObject, Video))
+			return VIDEO;
+		if (Std.isOfType(displayObject, Tilemap))
+			return TILEMAP;
+		return DISPLAY_OBJECT;
+		#else
+		return displayObject.__drawableType;
+		#end
+	}
+
+	private function _exportAsBitmap(displayObject:DisplayObject):ExportBitmap {
+		var m = #if flash new Matrix() #else Matrix.__pool.get() #end;
+		#if flash
+		var r = displayObject.getBounds(displayObject);
+		#else
+		var r = Rectangle.__pool.get();
+		displayObject.__getBounds(r, m);
+		#end
+		var bd = new BitmapData(Math.ceil(r.width), Math.ceil(r.height), true, 0);
+		m.tx = -r.x;
+		m.ty = -r.y;
+		bd.draw(displayObject, m);
+		var eb = new ExportBitmap(bd, r.x, r.y);
+		#if !flash Matrix.__pool.release(m); #end
+		#if !flash Rectangle.__pool.release(r); #end
+		return eb;
 	}
 
 	private function _drawContour(graphics:Graphics, segments:Array<XFLSegment>, ?style:XFLStrokeStyle) {
@@ -791,7 +835,9 @@ class OpenFlFactory {
 
 	private static function _getDummyBitmapData(bitmap:XFLBitmap):BitmapData {
 		var bitmapData = new BitmapData(1, 1, true, 0xffff00ff);
+		#if !flash
 		bitmapData.__resize(bitmap.width, bitmap.height);
+		#end
 		return bitmapData;
 	}
 
@@ -800,6 +846,7 @@ class OpenFlFactory {
 	// =========================================================================
 
 	private function _ensureSerializerOptions():Void {
+		#if !flash
 		if (_serializerOptions != null)
 			return;
 
@@ -946,6 +993,7 @@ class OpenFlFactory {
 			opts.addHandler(tween, {create: () -> Type.createInstance(tween, [])});
 
 		_serializerOptions = opts;
+		#end
 	}
 
 	// =========================================================================
@@ -1017,15 +1065,15 @@ class OpenFlFactory {
 	}
 
 	private function _setTransform(obj:DisplayObject, m:XFLMatrix):Void {
-		var matrix = Matrix.__pool.get();
+		var matrix = #if flash new Matrix() #else Matrix.__pool.get() #end;
 		if (m != null)
 			matrix.setTo(m.a, m.b, m.c, m.d, m.tx, m.ty);
 		obj.transform.matrix = matrix;
-		Matrix.__pool.release(matrix);
+		#if !flash Matrix.__pool.release(matrix); #end
 	}
 
 	private function _setColorTransform(obj:DisplayObject, ct:XFLColorTransform):Void {
-		var colorTransform = ColorTransform.__pool.get();
+		var colorTransform = #if flash new ColorTransform() #else ColorTransform.__pool.get() #end;
 		if (ct != null) {
 			colorTransform.alphaMultiplier = ct.alphaMultiplier;
 			colorTransform.redMultiplier = ct.redMultiplier;
@@ -1035,9 +1083,9 @@ class OpenFlFactory {
 			colorTransform.greenOffset = ct.greenOffset;
 			colorTransform.blueOffset = ct.blueOffset;
 			colorTransform.alphaOffset = ct.alphaOffset;
-			obj.transform.colorTransform = colorTransform;
 		}
-		ColorTransform.__pool.release(colorTransform);
+		obj.transform.colorTransform = colorTransform;
+		#if !flash ColorTransform.__pool.release(colorTransform); #end
 	}
 
 	private function _setFilters(obj:DisplayObject, xflFilters:Array<XFLFilter>):Void {
@@ -1158,11 +1206,11 @@ class Timeline2 extends TimelineEx {
 					_frameDisplayObjects.push(o);
 				}
 
-				var state = new FastHash();
-				state += o.displayObject?.__transform;
-				state += o.displayObject.__objectTransform?.__colorTransform;
-				var filters = o.displayObject.__filters;
-				var blendMode = o.displayObject.__blendMode;
+				// var state = new FastHash();
+				// state += o.displayObject.transform.colorTransform;
+				// state += o.displayObject.transform.matrix;
+				// var filters = o.displayObject.filters;
+				// var blendMode = o.displayObject.blendMode;
 
 				// fucks it all up, I think because enterframe2 is called multiple times if we are saying gotoAndStop elsewhere!
 				// var userModified = !isNew && (o.lastState != state || o.lastFilters != filters || o.lastBlendMode != blendMode);
@@ -1183,9 +1231,9 @@ class Timeline2 extends TimelineEx {
 				o.element = e;
 				depth++;
 				// }
-				o.lastState = state;
-				o.lastFilters = filters;
-				o.lastBlendMode = blendMode;
+				// o.lastState = state;
+				// o.lastFilters = filters;
+				// o.lastBlendMode = blendMode;
 			}
 
 			if (frame.tween != null) {
@@ -1221,13 +1269,15 @@ class Timeline2 extends TimelineEx {
 				var maskObject = firstElement != null ? _getFrameDisplayObject(firstElement, false) : null;
 				var maskDisplayObject = maskObject?.displayObject;
 				if (maskDisplayObject != null) {
+					#if !flash
 					maskDisplayObject.__isMask = true; // in case mask has no children to set this.
+					#end
 				}
 				for (layer2 in layer.children) {
 					var frame2 = layer2.getFrameAt1(fInt);
 					for (fo in _frameDisplayObjects) {
 						if (fo.lastFrame == frame2) {
-							#if (openfl >= "9.5.0")
+							#if (!flash && openfl >= "9.5.0")
 							fo.displayObject.clippingLayer = maskDisplayObject;
 							#else
 							fo.displayObject.mask = maskDisplayObject;
@@ -1344,9 +1394,9 @@ class FrameDisplayObject {
 	public var element:XFLElement;
 	public var used:Bool = false;
 	public var depth:Int = -1;
-	public var lastState:FastHash = new FastHash();
-	public var lastFilters:Array<BitmapFilter>;
-	public var lastBlendMode:BlendMode;
+	// public var lastState:FastHash = new FastHash();
+	// public var lastFilters:Array<BitmapFilter>;
+	// public var lastBlendMode:BlendMode;
 	public var userModified:Bool;
 
 	public function new() {}
@@ -1685,14 +1735,16 @@ interface IXFLDefinitionDisplayObject extends IXFLElementDisplayObject {
 }
 
 @:access(xfl.factory.TimelineEx)
-class MovieClip2 extends MovieClip implements IXFLDefinitionDisplayObject {
+class MovieClip2 extends #if flash openfl.display.MovieClip.MovieClip2 #else openfl.display.MovieClip #end implements IXFLDefinitionDisplayObject {
+	public var __xflDefinition(default, null):XFLSymbol;
+	public var __xflElement(default, null):XFLSymbolInstance;
+
+	#if !flash
 	public var playbackSpeed(get, set):Float;
 	public var endFrame(get, set):Int;
 	public var loopMode(get, set):TimelineLoopMode;
 	public var startFrame(get, set):Int;
 	public var currentFrameFloat(get, never):Float;
-	public var __xflDefinition(default, null):XFLSymbol;
-	public var __xflElement(default, null):XFLSymbolInstance;
 
 	function get_currentFrameFloat():Float {
 		return cast(__timeline, Timeline2).__currentFrameFloat;
@@ -1729,6 +1781,7 @@ class MovieClip2 extends MovieClip implements IXFLDefinitionDisplayObject {
 	function set_endFrame(value:Int):Int {
 		return cast(__timeline, Timeline2).__endFrame = value;
 	}
+	#end
 }
 
 class SimpleButton2 extends SimpleButton implements IXFLDefinitionDisplayObject {
@@ -1792,10 +1845,13 @@ private class Utils {
 @:access(openfl.geom.Matrix)
 @:access(openfl.display.Graphics)
 class ShapeBuffer {
+	#if !flash
 	public var cachedBuffer:Context3DGraphicsBufferSet;
+	#end
 	public var commands:DrawCommandBuffer;
 
 	public function new(g:Graphics, lods:Array<Float>) {
+		#if !flash
 		var buffers:Array<Context3DGraphicsBuffer> = [];
 		var owner = g.__owner;
 		for (lod in lods) {
@@ -1806,5 +1862,15 @@ class ShapeBuffer {
 		}
 		cachedBuffer = new Context3DGraphicsBufferSet(lods, buffers, g.__bounds, g.__boundsExStroke);
 		commands = g.__commands;
+		#end
+	}
+
+	public function applyToGraphics(g:Graphics) {
+		#if flash
+		commands.applyToGraphics(g);
+		#else
+		g.__cachedBuffer = cachedBuffer;
+		g.__commands = commands;
+		#end
 	}
 }
