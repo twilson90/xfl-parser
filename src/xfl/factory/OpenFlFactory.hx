@@ -1435,7 +1435,7 @@ class TimelineEx extends openfl.display.Timeline {
 
 	@:noCompletion public function enterFrame2(frame:Float):Void {}
 
-	@:noCompletion override private function __attachMovieClip(movieClip:MovieClip):Void {
+	@:noCompletion override function __attachMovieClip(movieClip:MovieClip):Void {
 		super.__attachMovieClip(movieClip);
 		if (__endFrame == 1 && __totalFrames > 0) {
 			__startFrame = 1;
@@ -1443,7 +1443,7 @@ class TimelineEx extends openfl.display.Timeline {
 		}
 	}
 
-	@:noCompletion override private function __enterFrame(deltaTime:Int):Void {
+	@:noCompletion override function __enterFrame(deltaTime:Int):Void {
 		if (__isPlaying) {
 			// very important, otherwise movieclip will immediately advance after being added.
 			if (__ignoreNextUpdate) {
@@ -1599,22 +1599,22 @@ class TimelineEx extends openfl.display.Timeline {
 		}
 	}
 
-	@:noCompletion override private function __gotoAndPlay(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
+	@:noCompletion override function __gotoAndPlay(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
 		__play();
 		__goto2(__resolveFrameReference2(frame));
 	}
 
-	@:noCompletion override private function __gotoAndStop(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
+	@:noCompletion override function __gotoAndStop(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
 		__stop();
 		__goto2(__resolveFrameReference2(frame));
 	}
 
-	@:noCompletion override private function __nextFrame():Void {
+	@:noCompletion override function __nextFrame():Void {
 		__stop();
 		__goto2(__currentFrame + 1);
 	}
 
-	@:noCompletion override private function __prevFrame():Void {
+	@:noCompletion override function __prevFrame():Void {
 		__stop();
 		__goto2(__currentFrame - 1);
 	}
@@ -1643,11 +1643,11 @@ class TimelineEx extends openfl.display.Timeline {
 
 	// -----------------------------------------------------------------
 
-	@:noCompletion override private function __updateSymbol(targetFrame:Int):Void {
+	@:noCompletion override function __updateSymbol(targetFrame:Int):Void {
 		throw "use __updateSymbol2() instead";
 	}
 
-	@:noCompletion override private function __goto(frame:Int):Void {
+	@:noCompletion override function __goto(frame:Int):Void {
 		throw "use __goto2() instead";
 	}
 
