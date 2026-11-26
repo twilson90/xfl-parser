@@ -116,6 +116,7 @@ class OpenFlFactory {
 	private var _bitmapIdLookup:Map<BitmapData, Int> = new Map();
 	private var _caching:Bool = false;
 	private var _settings:OpenFlFactorySettings;
+	private var _frameRateExplicit:Bool = false;
 	private var _beforeCreateHandlers:Map<XFLElementType, (XFLElement) -> DisplayObject> = new Map();
 	private var _afterCreateHandlers:Map<IBitmapDrawableType, (DisplayObject) -> DisplayObject> = new Map();
 	private var _metaHandlers:Map<String, (DisplayObject) -> DisplayObject> = new Map();
@@ -139,8 +140,13 @@ class OpenFlFactory {
 			_bitmapNameIndex = new Map();
 		}
 
+		var explicitFrameRate = settings?.frameRate;
+		_frameRateExplicit = explicitFrameRate != null && explicitFrameRate > 0;
+
 		_settings = settings = {
-			frameRate: settings?.frameRate ?? _document.frameRate ?? 30,
+			frameRate: _frameRateExplicit
+				? explicitFrameRate
+				: (_document.frameRate > 0 ? _document.frameRate : 30),
 			adjustFrameRate: settings?.adjustFrameRate ?? false,
 			resolveBitmap: settings?.resolveBitmap,
 		};
@@ -165,6 +171,8 @@ class OpenFlFactory {
 			throw "Invalid XFL bytes";
 		var s = new DeserializerImpl(bytes, 3, _serializerOptions);
 		_document.frameRate = s.readValue();
+		if (!_frameRateExplicit)
+			_settings.frameRate = _document.frameRate > 0 ? _document.frameRate : 30;
 		symbolMetas = s.readValue();
 		bitmapMetas = s.readValue();
 		_packets = s.readValue();
@@ -386,7 +394,8 @@ class OpenFlFactory {
 
 	private function _createMovieClipTimeline(xflTimeline:XFLTimeline):Timeline {
 		var timeline = new XFLMovieClipTimeline();
-		timeline.frameRate = _settings.frameRate;
+		if (_settings.frameRate > 0)
+			timeline.frameRate = _settings.frameRate;
 		timeline.scenes = [new Scene("", _createFrameLabels(xflTimeline), xflTimeline.duration)];
 		return timeline;
 	}
