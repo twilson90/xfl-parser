@@ -24,6 +24,7 @@ import openfl.display.SpreadMethod;
 import openfl.display.Sprite;
 import openfl.display.Stage;
 import openfl.display.Tilemap;
+import openfl.display.Timeline;
 import openfl.media.Video;
 import openfl.display._internal.Context3DFill;
 import openfl.display._internal.Context3DGraphics;
@@ -371,20 +372,38 @@ class OpenFlFactory {
 		return button;
 	}
 
+	private function _createFrameLabels(xflTimeline:XFLTimeline):Array<FrameLabel> {
+		var labels:Array<FrameLabel> = [];
+		for (layer in xflTimeline.layers) {
+			for (frame in layer.frames) {
+				if (frame.name != null)
+					labels.push(new FrameLabel(frame.name, frame.index1));
+			}
+		}
+		labels.sort((a, b) -> a.frame - b.frame);
+		return labels;
+	}
+
+	private function _createMovieClipTimeline(xflTimeline:XFLTimeline):Timeline {
+		var timeline = new XFLMovieClipTimeline();
+		timeline.frameRate = _settings.frameRate;
+		timeline.scenes = [new Scene("", _createFrameLabels(xflTimeline), xflTimeline.duration)];
+		return timeline;
+	}
+
 	public function createMovieClip(name:String):MovieClip2 {
-		var movieClip = new MovieClip2();
 		var xflSymbol = getSymbolByName(name);
-		var timeline = new Timeline2(this, xflSymbol.timeline);
+		var movieClip = new MovieClip2();
+		@:privateAccess movieClip.__xflDefinition = xflSymbol;
 		if (xflSymbol.timeline.meta != null) {
 			for (key => value in xflSymbol.timeline.meta) {
 				switch (key) {
 					case "__shader":
 						var shaderCls = Type.resolveClass(value);
-						if (shaderCls == null) {
+						if (shaderCls == null)
 							trace('Shader not found: ' + value);
-						} else {
+						else
 							movieClip.shader = Type.createInstance(shaderCls, []);
-						}
 					default:
 						var handler = _metaHandlers.get(key);
 						if (handler != null)
@@ -392,37 +411,35 @@ class OpenFlFactory {
 				}
 			}
 		}
-		movieClip.attachTimeline(timeline);
-		@:privateAccess movieClip.__xflDefinition = xflSymbol;
+		movieClip.attachTimeline(_createMovieClipTimeline(xflSymbol.timeline));
+		movieClip.__xflTimeline = new XFLTimelineSampler(this, xflSymbol.timeline, movieClip);
+		movieClip.sample(1);
 		return movieClip;
 	}
 
 	public function createSprite(name:String):Sprite2 {
 		var sprite = new Sprite2();
 		var xflSymbol = getSymbolByName(name);
-		var timeline = new Timeline2(this, xflSymbol.timeline);
-		timeline.initializeSprite(sprite);
 		@:privateAccess sprite.__xflDefinition = xflSymbol;
+		sprite.__xflTimeline = new XFLTimelineSampler(this, xflSymbol.timeline, sprite);
+		sprite.__xflTimeline.sample(1);
 		return sprite;
 	}
 
 	public function createGraphic(name:String, firstFrame:Int = 0, lastFrame:Int = -1, loop:XFLSymbolLoop = LOOP):MovieClip2 {
-		var movieClip = new MovieClip2();
-		var xflSymbol = getSymbolByName(name);
-		var timeline = new Timeline2(this, xflSymbol.timeline);
+		var movieClip = createMovieClip(name);
 		if (loop == SINGLE_FRAME)
 			lastFrame = firstFrame;
-		timeline.startFrame = firstFrame;
-		timeline.endFrame = lastFrame;
-		timeline.loopMode = switch (loop) {
+		movieClip.__xflTimeline.startFrame = firstFrame;
+		movieClip.__xflTimeline.endFrame = lastFrame;
+		movieClip.__xflTimeline.loopMode = switch (loop) {
 			case LOOP: LOOP;
 			case LOOP_REVERSE: LOOP_REVERSE;
 			case PLAY_ONCE: PLAY_ONCE;
 			case PLAY_ONCE_REVERSE: PLAY_ONCE_REVERSE;
 			default: LOOP;
 		};
-		movieClip.attachTimeline(timeline);
-		@:privateAccess movieClip.__xflDefinition = xflSymbol;
+		movieClip.gotoAndStop(firstFrame);
 		return movieClip;
 	}
 
@@ -664,7 +681,7 @@ class OpenFlFactory {
 				curr = handler2(curr) ?? curr;
 		}
 		if (curr != null)
-			_applyElementAttributes(curr, element);
+			_applyElementAttributes(curr, element, !_hasTimelineActionVisibility(curr));
 		return curr;
 	}
 
@@ -767,7 +784,7 @@ class OpenFlFactory {
 		return polylines;
 	}
 
-	private function _applyElementAttributes(curr:DisplayObject, element:XFLElement) {
+	private function _applyElementAttributes(curr:DisplayObject, element:XFLElement, applyVisibility:Bool = true) {
 		_setTransform(curr, element.matrix);
 		_setColorTransform(curr, element.colorTransform);
 		_setFilters(curr, element.filters);
@@ -776,7 +793,8 @@ class OpenFlFactory {
 			var instance:XFLSymbolInstance = cast element;
 			if (instance.name != null)
 				curr.name = instance.name;
-			curr.visible = instance.visible;
+			if (applyVisibility)
+				curr.visible = instance.visible;
 			curr.blendMode = switch (instance.blendMode) {
 				case NORMAL: NORMAL;
 				case LAYER: LAYER;
@@ -799,6 +817,13 @@ class OpenFlFactory {
 				curr.metaData = _mapToObject(instance.metaData);
 			#end
 		}
+	}
+
+	private function _hasTimelineActionVisibility(displayObject:DisplayObject):Bool {
+		if (!Std.isOfType(displayObject, IXFLTimelineDisplayObject))
+			return false;
+		var sampler = cast(displayObject, IXFLTimelineDisplayObject).xflTimeline;
+		return sampler != null && sampler.visibleFromAction != null;
 	}
 
 	// =========================================================================
@@ -1127,14 +1152,24 @@ class OpenFlFactory {
 @:access(openfl.geom.Matrix)
 @:access(xfl.factory.OpenFlFactory)
 @:access(openfl.geom.Transform)
-class Timeline2 extends TimelineEx {
+class XFLTimelineSampler {
+	public var sampledFrame(default, null):Float = 1;
+
+	/** Set once an XFL VISIBLE action runs; parent instance visibility must not override it. */
+	public var visibleFromAction:Null<Bool> = null;
+	public var startFrame(get, set):Int;
+	public var endFrame(get, set):Int;
+	public var loopMode:TimelineLoopMode = LOOP;
+
 	var _factory:OpenFlFactory;
 	var _timeline:XFLTimeline;
 	var _sprite:Sprite;
-	var _isMovieClip:Bool;
-	// var _instanceFields:Array<String>;
 	var _frameDisplayObjects:Array<FrameDisplayObject> = [];
 	var _layers:Array<XFLLayer>;
+	var _hasSampled:Bool = false;
+	var _lastActionFrame:Int = -1;
+	var __startFrame:Int = 1;
+	var __endFrame:Int = 1;
 
 	static private var tempMatrix:Matrix = new Matrix();
 	static private var tempColorTransform:ColorTransform = new ColorTransform();
@@ -1143,38 +1178,87 @@ class Timeline2 extends TimelineEx {
 	static private var tempXFLMatrix2:XFLMatrix = new XFLMatrix();
 	static private var tempXFLPoint:XFLPoint = new XFLPoint();
 
-	public function new(factory:OpenFlFactory, timeline:XFLTimeline) {
-		super();
+	public function new(factory:OpenFlFactory, timeline:XFLTimeline, sprite:Sprite) {
+		_factory = factory;
+		_timeline = timeline;
+		_sprite = sprite;
+		__startFrame = 1;
+		__endFrame = timeline.duration;
+	}
 
-		if (factory._settings.adjustFrameRate) {
-			this.frameRate = factory._settings.frameRate;
-		}
+	private inline function get_startFrame():Int {
+		return __startFrame;
+	}
 
-		this._factory = factory;
-		this._timeline = timeline;
+	private function set_startFrame(value:Int):Int {
+		__startFrame = Std.int(Math.max(1, Math.min(value, _timeline.duration)));
+		if (__endFrame < __startFrame)
+			__endFrame = __startFrame;
+		return __startFrame;
+	}
 
-		var labels:Array<FrameLabel> = [];
-		for (layer in _timeline.layers) {
-			for (frame in layer.frames) {
-				if (frame.name != null) {
-					labels.push(new FrameLabel(frame.name, frame.index1));
+	private inline function get_endFrame():Int {
+		return __endFrame;
+	}
+
+	private function set_endFrame(value:Int):Int {
+		if (value <= 0)
+			value = _timeline.duration;
+		__endFrame = Std.int(Math.max(1, Math.min(value, _timeline.duration)));
+		if (__endFrame < __startFrame)
+			__startFrame = __endFrame;
+		return __endFrame;
+	}
+
+	private function _mapFrame(frame:Float):Float {
+		var start:Float = __startFrame;
+		var end:Float = __endFrame;
+		var len = end - start + 1;
+		if (len <= 0)
+			return Math.max(1, Math.min(frame, _timeline.duration));
+
+		switch (loopMode) {
+			case LOOP:
+				if (frame < start || frame > end)
+					frame = start + _positiveMod(frame - start, len);
+			case LOOP_REVERSE:
+				if (frame < start || frame > end) {
+					var span = end - start;
+					if (span <= 0)
+						frame = start;
+					else {
+						var p = _positiveMod(frame - start, span * 2);
+						frame = p <= span ? start + p : end - (p - span);
+					}
 				}
-			}
+			case _:
+				frame = Math.max(start, Math.min(frame, end));
 		}
-		labels.sort(_sortLabelsByFrame);
+		return Math.max(1, Math.min(frame, _timeline.duration));
+	}
 
-		scenes = [new Scene("", labels, _timeline.duration)];
+	private static inline function _positiveMod(v:Float, m:Float):Float {
+		return ((v % m) + m) % m;
 	}
 
 	private function _sortObjectsByDepth(a:FrameDisplayObject, b:FrameDisplayObject):Int {
 		return a.depth - b.depth;
 	}
 
-	private function _sortLabelsByFrame(a:FrameLabel, b:FrameLabel):Int {
-		return a.frame - b.frame;
-	}
+	public function sample(f:Float):Void {
+		f = _mapFrame(f);
+		if (_hasSampled && f == sampledFrame)
+			return;
+		sampledFrame = f;
+		_hasSampled = true;
+		// XFL actions are entry actions: run them once when the playhead enters
+		// a new integer frame, not on every float sample within that frame.
+		var actionFrame = Math.floor(f);
+		if (actionFrame != _lastActionFrame) {
+			_lastActionFrame = actionFrame;
+			_runFrameActions(actionFrame);
+		}
 
-	public override function enterFrame2(f:Float):Void {
 		var depth = 0;
 		var containerDirty:Bool = false;
 		var fInt = Std.int(f);
@@ -1199,6 +1283,9 @@ class Timeline2 extends TimelineEx {
 				if (o == null) {
 					o = new FrameDisplayObject();
 					o.displayObject = _factory._createDisplayObjectFromXFLElement(e);
+					if (Std.isOfType(o.displayObject, IXFLTimelineDisplayObject))
+						o.timelineObject = cast o.displayObject;
+
 					o.element = e;
 					if (Std.isOfType(e, XFLSymbolInstance)) {
 						o.symbol = _factory._document.getSymbolById(cast(e, XFLSymbolInstance).symbolId);
@@ -1212,13 +1299,14 @@ class Timeline2 extends TimelineEx {
 				// var filters = o.displayObject.filters;
 				// var blendMode = o.displayObject.blendMode;
 
-				// fucks it all up, I think because enterframe2 is called multiple times if we are saying gotoAndStop elsewhere!
 				// var userModified = !isNew && (o.lastState != state || o.lastFilters != filters || o.lastBlendMode != blendMode);
 				// if (userModified) {
 				// 	frameDisplayObjects.remove(o);
 				// } else {
 				if (o.lastFrame != frame) {
-					_factory._applyElementAttributes(o.displayObject, e);
+					if (o.timelineObject != null && o.timelineObject.xflTimeline != null && o.timelineObject.xflTimeline.visibleFromAction != null)
+						o.visibilityOwnedByTimeline = true;
+					_factory._applyElementAttributes(o.displayObject, e, !o.visibilityOwnedByTimeline);
 				}
 				if (o.depth != depth) {
 					o.depth = depth;
@@ -1311,8 +1399,7 @@ class Timeline2 extends TimelineEx {
 		}
 	}
 
-	override function __runFrameActions(frame:Int):Void {
-		super.__runFrameActions(frame);
+	private function _runFrameActions(frame:Int):Void {
 		for (layer in _timeline.layers) {
 			var xflFrame = layer.getFrameAt1(frame);
 			if (xflFrame?.actions != null) {
@@ -1321,18 +1408,11 @@ class Timeline2 extends TimelineEx {
 						case STOP:
 							cast(_sprite, MovieClip).stop();
 						case VISIBLE(v):
+							visibleFromAction = v;
 							_sprite.visible = v;
 					}
 				}
 			}
-		}
-	}
-
-	override function __resolveFrameReference2(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end):Float {
-		try {
-			return super.__resolveFrameReference2(frame);
-		} catch (e:Dynamic) {
-			throw 'Invalid frame reference: ${frame} for ${Utils.__getXFLDefinitonName(_sprite)}';
 		}
 	}
 
@@ -1346,7 +1426,8 @@ class Timeline2 extends TimelineEx {
 				break;
 			}
 		}
-		// finds object on adjacent keyframes
+
+		// Finds objects on adjacent keyframes.
 		if (o == null && Std.isOfType(e, XFLSymbolInstance)) {
 			var symbol = _factory._document.getSymbolById(cast(e, XFLSymbolInstance).symbolId);
 			for (o2 in _frameDisplayObjects) {
@@ -1361,30 +1442,6 @@ class Timeline2 extends TimelineEx {
 
 		return o;
 	}
-
-	private function _init(sprite:Sprite):Void {
-		if (this._sprite == sprite)
-			return;
-
-		this._sprite = sprite;
-
-		// #if !openfljs
-		// _instanceFields = Type.getInstanceFields(Type.getClass(sprite));
-		// #end
-
-		enterFrame(1);
-		enterFrame2(1.0);
-	}
-
-	public override function initializeSprite(sprite:Sprite):Void {
-		this._isMovieClip = false;
-		_init(sprite);
-	}
-
-	public override function attachMovieClip(movieClip:MovieClip):Void {
-		this._isMovieClip = true;
-		_init(movieClip);
-	}
 }
 
 class FrameDisplayObject {
@@ -1392,6 +1449,8 @@ class FrameDisplayObject {
 	public var symbol:XFLSymbol;
 	public var lastFrame:XFLFrame;
 	public var element:XFLElement;
+	public var timelineObject:IXFLTimelineDisplayObject = null;
+	public var visibilityOwnedByTimeline:Bool = false;
 	public var used:Bool = false;
 	public var depth:Int = -1;
 	// public var lastState:FastHash = new FastHash();
@@ -1400,303 +1459,6 @@ class FrameDisplayObject {
 	public var userModified:Bool;
 
 	public function new() {}
-}
-
-class TimelineEx extends openfl.display.Timeline {
-	/** First frame of the playback range (inclusive). **/
-	public var startFrame(get, set):Int;
-
-	/** Last frame of the playback range (inclusive). **/
-	public var endFrame(get, set):Int;
-
-	/** Playback behaviour at range boundaries. **/
-	public var loopMode:TimelineLoopMode;
-
-	/** Speed multiplier. Negative values play backwards. **/
-	public var playbackSpeed:Float;
-
-	@:noCompletion private var __currentFrameFloat:Float;
-	@:noCompletion private var __lastFrameUpdateFloat:Float;
-	@:noCompletion private var __startFrame:Int = 1;
-	@:noCompletion private var __endFrame:Int = 1;
-	@:noCompletion private var __loopMode:TimelineLoopMode = LOOP;
-	@:noCompletion private var __playbackSpeed:Float = 1.0;
-
-	private function new() {
-		super();
-		__currentFrameFloat = 1.0;
-		__lastFrameUpdateFloat = Math.NaN;
-
-		__startFrame = 1;
-		__endFrame = 1;
-		__loopMode = LOOP;
-		__playbackSpeed = 1.0;
-	}
-
-	@:noCompletion public function enterFrame2(frame:Float):Void {}
-
-	@:noCompletion override function __attachMovieClip(movieClip:MovieClip):Void {
-		super.__attachMovieClip(movieClip);
-		if (__endFrame == 1 && __totalFrames > 0) {
-			__startFrame = 1;
-			__endFrame = __totalFrames;
-		}
-	}
-
-	@:noCompletion override function __enterFrame(deltaTime:Int):Void {
-		if (__isPlaying) {
-			// very important, otherwise movieclip will immediately advance after being added.
-			if (__ignoreNextUpdate) {
-				__ignoreNextUpdate = false;
-				return;
-			}
-
-			var nextFrameFloat = __advanceTime(deltaTime);
-			var nextFrame = Std.int(Math.min(Math.floor(nextFrameFloat), __totalFrames));
-			var currentFrame = Std.int(Math.min(__currentFrame, __totalFrames));
-
-			// If we crossed one or more integer frames, evaluate scripts for each
-			if (nextFrame != currentFrame) {
-				// Ensure scripts run in the correct order (forward only)
-				var startInt = currentFrame;
-				var endInt = nextFrame;
-
-				// Wrap around total frames if needed
-				if (endInt < startInt && __totalFrames > 0) {
-					// loop from startInt to __totalFrames, then from 1 to endInt
-					if (!__evaluateFrameScriptsRange(startInt, __totalFrames))
-						return;
-					__currentFrame = 1;
-					__currentFrameFloat = 1.0;
-					if (!__evaluateFrameScriptsRange(1, endInt))
-						return;
-				} else {
-					if (!__evaluateFrameScriptsRange(startInt, endInt))
-						return;
-				}
-			}
-
-			__currentFrame = nextFrame;
-			__currentFrameFloat = nextFrameFloat;
-		}
-
-		__updateSymbol2();
-	}
-
-	/**
-	 * Advances the frame position based on deltaTime, respecting
-	 * frameRate, playbackSpeed, loop range and loopMode.
-	 */
-	@:noCompletion private function __advanceTime(deltaTime:Int):Float {
-		var newFrame = __currentFrameFloat;
-		if (frameRate == null || frameRate <= 0) {
-			newFrame = __currentFrameFloat + __playbackSpeed;
-		} else {
-			// effective frame rate = frameRate * speed
-			var deltaFrames = (deltaTime / 1000.0) * frameRate;
-			newFrame = __currentFrameFloat + (deltaFrames * __playbackSpeed);
-		}
-		return __applyRangeBoundaries(newFrame);
-	}
-
-	/**
-	 * Clamps/loops newFrame according to startFrame, endFrame, loopMode and current direction.
-	 * Also updates __direction for LOOP_REVERSE.
-	 */
-	@:noCompletion private function __applyRangeBoundaries(newFrame:Float):Float {
-		var oldFrame = newFrame;
-		var start:Float = __startFrame;
-		var end:Float = __endFrame + 1;
-		var len = end - start;
-
-		switch (__loopMode) {
-			case LOOP:
-				var len = end - start;
-				if (newFrame < start) {
-					newFrame = end - __positiveMod(start - newFrame, len) + 1;
-				} else if (newFrame >= end) {
-					newFrame = start + __positiveMod(newFrame - start, len);
-				}
-
-			case LOOP_REVERSE:
-				if (newFrame < start) {
-					newFrame = start + (start - newFrame);
-					if (newFrame > end)
-						newFrame = end - (newFrame - end);
-				} else if (newFrame >= end) {
-					newFrame = end - (newFrame - end);
-					if (newFrame < start)
-						newFrame = start + (start - newFrame);
-				}
-
-			case PLAY_ONCE:
-				if (newFrame >= end && __playbackSpeed >= 0)
-					__stop();
-				if (newFrame < start && __playbackSpeed <= 0)
-					__stop();
-
-			case PLAY_ONCE_REVERSE:
-				if (newFrame < start && __playbackSpeed >= 0)
-					__stop();
-				if (newFrame >= end && __playbackSpeed <= 0)
-					__stop();
-		}
-		if (newFrame < start)
-			newFrame = start;
-		if (newFrame > end)
-			newFrame = end;
-		return newFrame;
-	}
-
-	/**
-	 * Evaluate scripts for integer frames from `from` to `to` (inclusive).
-	 * Returns false if playback was stopped during a script.
-	 */
-	@:noCompletion private function __evaluateFrameScriptsRange(from:Int, to:Int):Bool {
-		for (frame in from...(to + 1)) {
-			if (frame == __lastFrameScriptEval)
-				continue;
-			__lastFrameScriptEval = frame;
-			__currentFrame = frame;
-			// Temporarily set __currentFrame to the integer value so that
-			// the script sees the exact integer frame.
-			var oldFloat = __currentFrameFloat;
-			__currentFrameFloat = frame;
-			__updateSymbol2();
-			__runFrameActions(frame);
-			if (__currentFrame != frame) // possible goto inside script
-				return false;
-			if (!__isPlaying)
-				return false;
-			// restore fractional part after script
-			__currentFrameFloat = oldFloat;
-		}
-		return true;
-	}
-
-	@:noCompletion private function __runFrameActions(frame:Int):Void {
-		if (__frameScripts != null && __frameScripts.exists(frame)) {
-			var script = __frameScripts.get(frame);
-			script(__scope);
-		}
-	}
-
-	@:noCompletion private function __goto2(frame:Float):Void {
-		if (frame < 1.0)
-			frame = 1.0;
-		else if (frame > __totalFrames)
-			frame = __totalFrames;
-		var newInt = Math.floor(frame);
-		__lastFrameScriptEval = -1;
-		__currentFrameFloat = frame;
-		__currentFrame = newInt;
-		__updateSymbol2();
-		// re‑evaluate scripts only for the new integer frame
-		if (__frameScripts != null && __frameScripts.exists(newInt)) {
-			var script = __frameScripts.get(newInt);
-			__lastFrameScriptEval = newInt;
-			script(__scope);
-		}
-	}
-
-	@:noCompletion override function __gotoAndPlay(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
-		__play();
-		__goto2(__resolveFrameReference2(frame));
-	}
-
-	@:noCompletion override function __gotoAndStop(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
-		__stop();
-		__goto2(__resolveFrameReference2(frame));
-	}
-
-	@:noCompletion override function __nextFrame():Void {
-		__stop();
-		__goto2(__currentFrame + 1);
-	}
-
-	@:noCompletion override function __prevFrame():Void {
-		__stop();
-		__goto2(__currentFrame - 1);
-	}
-
-	@:noCompletion private function __resolveFrameReference2(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end):Float {
-		if ((frame is Float)) {
-			return cast frame;
-		}
-		return cast super.__resolveFrameReference(frame);
-	}
-
-	@:noCompletion private function __updateSymbol2():Void {
-		var frameFloat = __currentFrameFloat;
-		var frame = Math.floor(frameFloat);
-		if (frame != __lastFrameUpdate) {
-			__updateFrameLabel();
-			__lastFrameUpdate = frame;
-			enterFrame(frame);
-		}
-		// Always call enterFrame with the exact floating frame for interpolation
-		if (frameFloat != __lastFrameUpdateFloat) {
-			__lastFrameUpdateFloat = frameFloat;
-			enterFrame2(frameFloat);
-		}
-	}
-
-	// -----------------------------------------------------------------
-
-	@:noCompletion override function __updateSymbol(targetFrame:Int):Void {
-		throw "use __updateSymbol2() instead";
-	}
-
-	@:noCompletion override function __goto(frame:Int):Void {
-		throw "use __goto2() instead";
-	}
-
-	// -----------------------------------------------------------------
-
-	private inline function get_startFrame():Int {
-		return __startFrame;
-	}
-
-	private function set_startFrame(value:Int):Int {
-		if (value < 1)
-			value = 1;
-		if (value > __totalFrames)
-			value = __totalFrames;
-		if (value > __endFrame)
-			value = __endFrame;
-		__startFrame = value;
-		// clamp current frame if needed
-		if (__currentFrame < __startFrame)
-			__goto2(__startFrame);
-		if (__currentFrame > __endFrame)
-			__goto2(__endFrame);
-		return __startFrame;
-	}
-
-	private inline function get_endFrame():Int {
-		return __endFrame;
-	}
-
-	private function set_endFrame(value:Int):Int {
-		if (value == -1)
-			value = __totalFrames;
-		if (value < 1)
-			value = 1;
-		if (value > __totalFrames)
-			value = __totalFrames;
-		if (value < __startFrame)
-			value = __startFrame;
-		__endFrame = value;
-		if (__currentFrame < __startFrame)
-			__goto2(__startFrame);
-		if (__currentFrame > __endFrame)
-			__goto2(__endFrame);
-		return __endFrame;
-	}
-
-	@:noCompletion private static inline function __positiveMod(v:Float, m:Float):Float {
-		return ((v % m) + m) % m;
-	}
 }
 
 enum abstract TimelineLoopMode(Null<Int>) {
@@ -1734,52 +1496,97 @@ interface IXFLDefinitionDisplayObject extends IXFLElementDisplayObject {
 	var __xflDefinition(default, null):XFLDefinition; // present iff the class has a library definition
 }
 
-@:access(xfl.factory.TimelineEx)
-class MovieClip2 extends #if flash openfl.display.MovieClip.MovieClip2 #else openfl.display.MovieClip #end implements IXFLDefinitionDisplayObject {
+interface IXFLTimelineDisplayObject extends IXFLElementDisplayObject {
+	var xflTimeline(get, never):XFLTimelineSampler;
+}
+
+class XFLMovieClipTimeline extends Timeline {
+	public function new() {
+		super();
+	}
+}
+
+@:access(openfl.display.MovieClip)
+@:access(xfl.factory.XFLTimelineSampler)
+class MovieClip2 extends #if flash openfl.display.MovieClip.MovieClip2 #else openfl.display.MovieClip #end implements IXFLDefinitionDisplayObject implements IXFLTimelineDisplayObject {
 	public var __xflDefinition(default, null):XFLSymbol;
 	public var __xflElement(default, null):XFLSymbolInstance;
+	public var __xflTimeline:XFLTimelineSampler;
+	public var xflTimeline(get, never):XFLTimelineSampler;
+
+	public inline function get_xflTimeline():XFLTimelineSampler {
+		return __xflTimeline;
+	}
 
 	#if !flash
-	public var playbackSpeed(get, set):Float;
-	public var endFrame(get, set):Int;
-	public var loopMode(get, set):TimelineLoopMode;
-	public var startFrame(get, set):Int;
+	public var sampledFrame(get, never):Float;
 	public var currentFrameFloat(get, never):Float;
 
-	function get_currentFrameFloat():Float {
-		return cast(__timeline, Timeline2).__currentFrameFloat;
+	inline function get_sampledFrame():Float {
+		return __xflTimeline != null ? __xflTimeline.sampledFrame : currentFrame;
 	}
 
-	function get_playbackSpeed():Float {
-		return cast(__timeline, Timeline2).__playbackSpeed;
+	inline function get_currentFrameFloat():Float {
+		return sampledFrame;
 	}
 
-	function set_playbackSpeed(value:Float):Float {
-		return cast(__timeline, Timeline2).__playbackSpeed = value;
+	public function sample(frame:Float):Void {
+		if (__xflTimeline != null)
+			__xflTimeline.sample(frame);
 	}
 
-	function get_loopMode():TimelineLoopMode {
-		return cast(__timeline, Timeline2).__loopMode;
+	private function _resolveFrame(frame:Dynamic):Float {
+		if (frame == null)
+			return currentFrame;
+		if (Std.isOfType(frame, Int) || Std.isOfType(frame, Float))
+			return cast frame;
+		if (Std.isOfType(frame, String)) {
+			var label:String = cast frame;
+			for (frameLabel in currentLabels) {
+				if (frameLabel.name == label)
+					return frameLabel.frame;
+			}
+			throw 'Frame label not found: $label for ${Utils.__getXFLDefinitonName(this)}';
+		}
+		throw 'Invalid frame reference: $frame for ${Utils.__getXFLDefinitonName(this)}';
 	}
 
-	function set_loopMode(value:TimelineLoopMode):TimelineLoopMode {
-		return cast(__timeline, Timeline2).__loopMode = value;
+	override public function gotoAndStop(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
+		var f = _resolveFrame(cast frame);
+		super.gotoAndStop(Math.floor(f), scene);
+		sample(f);
 	}
 
-	function get_startFrame():Int {
-		return cast(__timeline, Timeline2).__startFrame;
+	override public function gotoAndPlay(frame:#if (haxe_ver >= "3.4.2") Any #else Dynamic #end, scene:String = null):Void {
+		var f = _resolveFrame(cast frame);
+		super.gotoAndPlay(Math.floor(f), scene);
+		sample(f);
 	}
 
-	function set_startFrame(value:Int):Int {
-		return cast(__timeline, Timeline2).__startFrame = value;
+	override public function nextFrame():Void {
+		super.nextFrame();
+		sample(currentFrame);
 	}
 
-	function get_endFrame():Int {
-		return cast(__timeline, Timeline2).__endFrame;
+	override public function prevFrame():Void {
+		super.prevFrame();
+		sample(currentFrame);
 	}
 
-	function set_endFrame(value:Int):Int {
-		return cast(__timeline, Timeline2).__endFrame = value;
+	override public function play():Void {
+		super.play();
+		sample(currentFrame);
+	}
+
+	override public function stop():Void {
+		super.stop();
+		sample(currentFrame);
+	}
+
+	@:noCompletion private override function __enterFrame(deltaTime:Int):Void {
+		super.__enterFrame(deltaTime);
+		if (__xflTimeline != null && isPlaying)
+			__xflTimeline.sample(currentFrame);
 	}
 	#end
 }
@@ -1789,9 +1596,20 @@ class SimpleButton2 extends SimpleButton implements IXFLDefinitionDisplayObject 
 	public var __xflElement(default, null):XFLSymbolInstance;
 }
 
-class Sprite2 extends Sprite implements IXFLDefinitionDisplayObject {
+class Sprite2 extends Sprite implements IXFLDefinitionDisplayObject implements IXFLTimelineDisplayObject {
 	public var __xflDefinition(default, null):XFLSymbol;
 	public var __xflElement(default, null):XFLSymbolInstance;
+	public var __xflTimeline(default, set):XFLTimelineSampler;
+	public var xflTimeline(get, never):XFLTimelineSampler;
+
+	function set___xflTimeline(value:XFLTimelineSampler):XFLTimelineSampler {
+		__xflTimeline = value;
+		return value;
+	}
+
+	public inline function get_xflTimeline():XFLTimelineSampler {
+		return __xflTimeline;
+	}
 }
 
 class Bitmap2 extends Bitmap implements IXFLDefinitionDisplayObject {
