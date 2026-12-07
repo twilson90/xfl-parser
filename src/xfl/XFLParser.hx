@@ -589,6 +589,10 @@ class XFLParser {
 					else
 						element = null;
 				}
+			case "DOMOvalObject":
+				element = parseOvalObject(el);
+			case "DOMRectangleObject":
+				element = parseRectangleObject(el);
 			default:
 				throw "Unknown element type: " + el.name;
 		}
@@ -856,6 +860,114 @@ class XFLParser {
 		}
 	}
 
+	function parseOvalObject(el:Access):XFLShape {
+		var shape = new XFLShape();
+
+		_parseElementBase(shape, el);
+
+		convertPrimitiveStyles(shape, el);
+		var fillStyle = shape.fillStyles.length > 0 ? 0 : -1;
+		var strokeStyle = shape.strokeStyles.length > 0 ? 0 : -1;
+
+		var w = Math.max(0, attrFloat(el, "objectWidth"));
+		var h = Math.max(0, attrFloat(el, "objectHeight"));
+		if (w <= 0 || h <= 0)
+			return null;
+
+		var rx = w * 0.5;
+		var ry = h * 0.5;
+		var cx = attrFloat(el, "x") + rx;
+		var cy = attrFloat(el, "y") + ry;
+		var innerRadius = Utils.clamp(attrFloat(el, "innerRadius"), 0, 99.999);
+		var startAngle = attrFloat(el, "startAngle");
+		var endAngle = attrFloat(el, "endAngle");
+		var segments:Array<XFLSegment> = [];
+		var fullRotation = Math.PI * 2;
+
+		// Flash writes endAngle="0" for a complete oval, and omits it for the
+		// same default. Equal start/end angles are also a complete oval.
+		var isFull = !el.x.exists("endAngle") || endAngle == 0 || endAngle == startAngle;
+		if (isFull) {
+			appendEllipseArc(segments, cx, cy, rx, ry, 0, fullRotation);
+			shape.edges.push(new XFLEdge(-1, fillStyle, strokeStyle, segments));
+
+			if (innerRadius > 0) {
+				var innerSegments:Array<XFLSegment> = [];
+				appendEllipseArc(innerSegments, cx, cy, rx * innerRadius / 100, ry * innerRadius / 100, 0, -fullRotation);
+				shape.edges.push(new XFLEdge(-1, fillStyle, strokeStyle, innerSegments));
+				shape.winding = NON_ZERO;
+			}
+		} else {
+			var sweepDegrees = endAngle - startAngle;
+			if (sweepDegrees <= 0)
+				sweepDegrees += 360;
+			var start = startAngle * Math.PI / 180;
+			var sweep = sweepDegrees * Math.PI / 180;
+			var end = start + sweep;
+			var outerStart = ellipsePoint(cx, cy, rx, ry, start);
+			var outerEnd = ellipsePoint(cx, cy, rx, ry, end);
+			appendEllipseArc(segments, cx, cy, rx, ry, start, sweep);
+
+			if (innerRadius > 0) {
+				var innerRx = rx * innerRadius / 100;
+				var innerRy = ry * innerRadius / 100;
+				var innerStart = ellipsePoint(cx, cy, innerRx, innerRy, start);
+				var innerEnd = ellipsePoint(cx, cy, innerRx, innerRy, end);
+				addLine(segments, outerEnd.x, outerEnd.y, innerEnd.x, innerEnd.y);
+				appendEllipseArc(segments, cx, cy, innerRx, innerRy, end, -sweep);
+				addLine(segments, innerStart.x, innerStart.y, outerStart.x, outerStart.y);
+				shape.winding = NON_ZERO;
+			} else {
+				addLine(segments, outerEnd.x, outerEnd.y, cx, cy);
+				addLine(segments, cx, cy, outerStart.x, outerStart.y);
+			}
+
+			shape.edges.push(new XFLEdge(-1, fillStyle, strokeStyle, segments));
+		}
+
+		return shape;
+	}
+
+	function parseRectangleObject(el:Access):XFLShape {
+		var shape = new XFLShape();
+
+		_parseElementBase(shape, el);
+
+		convertPrimitiveStyles(shape, el);
+		var fillStyle = shape.fillStyles.length > 0 ? 0 : -1;
+		var strokeStyle = shape.strokeStyles.length > 0 ? 0 : -1;
+
+		var x = attrFloat(el, "x");
+		var y = attrFloat(el, "y");
+		var w = Math.max(0, attrFloat(el, "objectWidth"));
+		var h = Math.max(0, attrFloat(el, "objectHeight"));
+		if (w <= 0 || h <= 0)
+			return null;
+
+		// Flash stores corner radii as percentages of half the shorter side.
+		var maxRadius = Math.min(w, h) * 0.5;
+		var tl = Utils.clamp(attrFloat(el, "topLeftRadius"), 0, maxRadius);
+		var tr = Utils.clamp(attrFloat(el, "topRightRadius"), 0, maxRadius);
+		var bl = Utils.clamp(attrFloat(el, "bottomLeftRadius"), 0, maxRadius);
+		var br = Utils.clamp(attrFloat(el, "bottomRightRadius"), 0, maxRadius);
+
+		var segments:Array<XFLSegment> = [];
+		var startX = x + tl;
+		var startY = y;
+		addLine(segments, startX, startY, x + w - tr, y);
+		addCorner(segments, x + w - tr, y, x + w, y, x + w, y + tr, tr);
+		addLine(segments, x + w, y + tr, x + w, y + h - br);
+		addCorner(segments, x + w, y + h - br, x + w, y + h, x + w - br, y + h, br);
+		addLine(segments, x + w - br, y + h, x + bl, y + h);
+		addCorner(segments, x + bl, y + h, x, y + h, x, y + h - bl, bl);
+		addLine(segments, x, y + h - bl, x, y + tl);
+		addCorner(segments, x, y + tl, x, y, startX, startY, tl);
+
+		shape.edges.push(new XFLEdge(-1, fillStyle, strokeStyle, segments));
+
+		return shape;
+	}
+
 	function parseShape(el:Access):XFLShape {
 		var shape = new XFLShape();
 		_parseElementBase(shape, el);
@@ -877,7 +989,92 @@ class XFLParser {
 		if (el.hasNode.edges) {
 			shape.edges = [for (edgeEl in el.node.edges.elements) if (edgeEl.has.edges) parseEdge(edgeEl)];
 		}
+
 		return shape;
+	}
+
+	// -------- primitive shape conversion --------
+
+	static inline function attrFloat(el:Access, name:String, defaultValue:Float = 0.0):Float {
+		return el.x.exists(name) ? Std.parseFloat(el.x.get(name)) : defaultValue;
+	}
+
+	function convertPrimitiveStyles(shape:XFLShape, el:Access):Void {
+		if (el.hasNode.fill && el.node.fill.x.firstElement() != null)
+			shape.fillStyles.push(parseFillStyle(el.node.fill));
+		if (el.hasNode.stroke && el.node.stroke.x.firstElement() != null)
+			shape.strokeStyles.push(parseStrokeStyle(el.node.stroke));
+	}
+
+	static function appendEllipseArc(segments:Array<XFLSegment>, cx:Float, cy:Float, rx:Float, ry:Float, start:Float, sweep:Float):Void {
+		var steps:Int = Math.ceil(Math.abs(sweep) / (Math.PI * 0.5) - 1e-9);
+		if (steps < 1)
+			steps = 1;
+		var step = sweep / steps;
+		var k = Math.tan(step * 0.5);
+		for (i in 0...steps) {
+			var a = start + i * step;
+			var p0 = ellipsePoint(cx, cy, rx, ry, a);
+			var p1 = ellipsePoint(cx, cy, rx, ry, a + step);
+			var ca = snappedCos(a);
+			var sa = snappedSin(a);
+			var controlX = cx + rx * (ca - sa * k);
+			var controlY = cy + ry * (sa + ca * k);
+			addCurve(segments, p0.x, p0.y, controlX, controlY, p1.x, p1.y);
+		}
+	}
+
+	static inline function ellipsePoint(cx:Float, cy:Float, rx:Float, ry:Float, angle:Float) {
+		return {x: cx + rx * snappedCos(angle), y: cy + ry * snappedSin(angle)};
+	}
+
+	// Snap quarter-turns so closed loops use exactly identical vertices.
+	static function snappedCos(angle:Float):Float {
+		var normalized = Utils.positiveMod(angle, Math.PI * 2);
+		var quarters = normalized / (Math.PI * 0.5);
+		var nearest = Math.round(quarters);
+		if (Math.abs(quarters - nearest) < 1e-9) {
+			return switch (nearest % 4) {
+				case 0: 1;
+				case 1: 0;
+				case 2: -1;
+				default: 0;
+			};
+		}
+		return Math.cos(angle);
+	}
+
+	static function snappedSin(angle:Float):Float {
+		var normalized = Utils.positiveMod(angle, Math.PI * 2);
+		var quarters = normalized / (Math.PI * 0.5);
+		var nearest = Math.round(quarters);
+		if (Math.abs(quarters - nearest) < 1e-9) {
+			return switch (nearest % 4) {
+				case 0: 0;
+				case 1: 1;
+				case 2: 0;
+				default: -1;
+			};
+		}
+		return Math.sin(angle);
+	}
+
+	static inline function addCorner(segments:Array<XFLSegment>, x0:Float, y0:Float, controlX:Float, controlY:Float, x1:Float, y1:Float, radius:Float):Void {
+		if (radius > 0)
+			addCurve(segments, x0, y0, controlX, controlY, x1, y1);
+		else
+			addLine(segments, x0, y0, x1, y1);
+	}
+
+	static function addLine(segments:Array<XFLSegment>, x0:Float, y0:Float, x1:Float, y1:Float):Void {
+		if (x0 != x1 || y0 != y1)
+			segments.push(LINE(x0, y0, x1, y1));
+	}
+
+	static function addCurve(segments:Array<XFLSegment>, x0:Float, y0:Float, controlX:Float, controlY:Float, x1:Float, y1:Float):Void {
+		if (x0 == x1 && y0 == y1)
+			return;
+		segments.push(CURVE(x0, y0, controlX, controlY, x1, y1));
 	}
 
 	function parseEdge(el:Access):XFLEdge {

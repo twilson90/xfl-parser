@@ -30,7 +30,7 @@ class TestOpenFl extends Sprite {
 		super();
 
 		var t0 = haxe.Timer.stamp();
-		var xfl_path = "C:\\Users\\hedge\\Downloads\\testxfl\\Untitled-1\\Untitled-1.xfl";
+		var xfl_path = "C:\\Projects\\WYP1\\fla\\ui\\ui.xfl";
 		var parser = new XFLParser();
 		var document = parser.parse(xfl_path);
 		var factory = new OpenFlFactory(document, {adjustFrameRate: true});

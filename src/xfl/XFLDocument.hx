@@ -312,6 +312,7 @@ class XFLShape extends XFLElement {
 		result.strokeStyles = strokeStyles.copy();
 		result.edges = edges.copy();
 		result.isFloating = isFloating;
+		result.winding = winding;
 		return result;
 	}
 }
