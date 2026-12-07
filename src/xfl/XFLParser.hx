@@ -107,9 +107,9 @@ class XFLParser {
 	}
 
 	function parseDocument(document:XFLDocument, el:Access) {
-		document.width = el.has.width ? Std.parseInt(el.att.width) : 550;
-		document.height = el.has.height ? Std.parseInt(el.att.height) : 400;
-		document.frameRate = el.has.frameRate ? Std.parseFloat(el.att.frameRate) : 24;
+		document.width = attrInt(el, "width", 550);
+		document.height = attrInt(el, "height", 400);
+		document.frameRate = attrFloat(el, "frameRate", 24.0);
 		document.guid = el.has.fileGUID ? el.att.fileGUID : "";
 
 		if (el.hasNode.media) {
@@ -184,11 +184,11 @@ class XFLParser {
 		_document.sounds.add(sound);
 		var format = el.att.format;
 		var split = format.toLowerCase().split(" ");
-		sound.sampleCount = Std.parseInt(el.att.sampleCount);
+		sound.sampleCount = attrInt(el, "sampleCount");
 		sound.sampleRate = Std.parseInt(split[0]) * 1000;
 		sound.bitsPerSample = Std.parseInt(split[1]);
 		sound.channelCount = split[2] == "stereo" ? 2 : 1;
-		sound.dataLength = el.has.dataLength ? Std.parseInt(el.att.dataLength) : 0;
+		sound.dataLength = attrInt(el, "dataLength");
 		sound.isMP3 = el.has.cacheFormat; // appears to only be an attribute for MP3s
 		sound.binDataHref = el.att.soundDataHRef;
 		return sound;
@@ -201,8 +201,8 @@ class XFLParser {
 		bitmap.name = Utils.nameFromHref(bitmap.href);
 		_itemPathMap.set(el.att.name, bitmap);
 		_document.bitmaps.add(bitmap);
-		bitmap.width = Math.round(Std.parseInt(el.att.frameRight) / 20);
-		bitmap.height = Math.round(Std.parseInt(el.att.frameBottom) / 20);
+		bitmap.width = Math.round(attrInt(el, "frameRight") / 20);
+		bitmap.height = Math.round(attrInt(el, "frameBottom") / 20);
 		bitmap.binDataHref = el.att.bitmapDataHRef;
 		bitmap.allowSmoothing = el.has.allowSmoothing && el.att.allowSmoothing == "true";
 		return bitmap;
@@ -230,10 +230,10 @@ class XFLParser {
 		var content = File.getContent(path);
 		var root = new Access(Xml.parse(content).firstElement());
 		if (root.has.scaleGridLeft) {
-			var left = Std.parseFloat(root.att.scaleGridLeft);
-			var top = Std.parseFloat(root.att.scaleGridTop);
-			var right = Std.parseFloat(root.att.scaleGridRight);
-			var bottom = Std.parseFloat(root.att.scaleGridBottom);
+			var left = attrFloat(root, "scaleGridLeft");
+			var top = attrFloat(root, "scaleGridTop");
+			var right = attrFloat(root, "scaleGridRight");
+			var bottom = attrFloat(root, "scaleGridBottom");
 			symbol.scale9Grid = new XFLRectangle(left, top, right - left, bottom - top);
 		}
 		if (root.has.linkageIdentifier) {
@@ -291,9 +291,7 @@ class XFLParser {
 		layer.name = el.att.name;
 		layer.visible = el.has.visible ? el.att.visible == "true" : true;
 
-		if (el.has.parentLayerIndex) {
-			layer.parentLayerIndex = Std.parseInt(el.att.parentLayerIndex);
-		}
+		layer.parentLayerIndex = attrInt(el, "parentLayerIndex", -1);
 
 		if (el.has.layerType) {
 			layer.layerType = switch (el.att.layerType) {
@@ -368,10 +366,8 @@ class XFLParser {
 
 	function parseFrame(layer:XFLLayer, el:Access):XFLFrame {
 		var frame = new XFLFrame();
-		if (el.has.index) {
-			frame.index = Std.parseInt(el.att.index);
-		}
-		frame.duration = el.has.duration ? Std.parseInt(el.att.duration) : 1;
+		frame.index = attrInt(el, "index");
+		frame.duration = attrInt(el, "duration", 1);
 		if (el.has.name) {
 			frame.name = el.att.name;
 		}
@@ -424,7 +420,7 @@ class XFLParser {
 							NONE;
 					};
 					if (el.has.motionTweenRotateTimes) {
-						classicTween.numRotations = Std.parseInt(el.att.motionTweenRotateTimes);
+						classicTween.numRotations = attrInt(el, "motionTweenRotateTimes");
 					}
 				}
 				tween = classicTween;
@@ -506,12 +502,12 @@ class XFLParser {
 							ease.type = CLASSIC;
 						}
 						if (ease.type == CLASSIC)
-							ease.classicEase = Std.parseFloat(easeEl.att.intensity);
+							ease.classicEase = attrFloat(easeEl, "intensity");
 				}
 				tween.easing.push(ease);
 			}
 		} else if (el.has.acceleration) {
-			tween.easing = [new XFLEase(ALL, CLASSIC, Std.parseFloat(el.att.acceleration))];
+			tween.easing = [new XFLEase(ALL, CLASSIC, attrFloat(el, "acceleration"))];
 		}
 		return tween;
 	}
@@ -524,18 +520,10 @@ class XFLParser {
 		if (el.has.startPointB) {
 			morphSegment.startPointB = parsePointString(el.att.startPointB);
 		}
-		if (el.has.strokeIndex1) {
-			morphSegment.strokeIndex1 = Std.parseInt(el.att.strokeIndex1);
-		}
-		if (el.has.strokeIndex2) {
-			morphSegment.strokeIndex2 = Std.parseInt(el.att.strokeIndex2);
-		}
-		if (el.has.fillIndex1) {
-			morphSegment.fillIndex1 = Std.parseInt(el.att.fillIndex1);
-		}
-		if (el.has.fillIndex2) {
-			morphSegment.fillIndex2 = Std.parseInt(el.att.fillIndex2);
-		}
+		morphSegment.strokeIndex1 = attrInt(el, "strokeIndex1", -1);
+		morphSegment.strokeIndex2 = attrInt(el, "strokeIndex2", -1);
+		morphSegment.fillIndex1 = attrInt(el, "fillIndex1", -1);
+		morphSegment.fillIndex2 = attrInt(el, "fillIndex2", -1);
 		for (childEl in el.elements) {
 			switch (childEl.name) {
 				case "MorphCurves":
@@ -606,11 +594,11 @@ class XFLParser {
 			case "SolidStroke":
 				strokeStyle.type = SOLID;
 			case "DashedStroke":
-				var length = strokeEl.has.dash1 ? Std.parseInt(strokeEl.att.dash1) : 3;
-				var spacing = strokeEl.has.dash2 ? Std.parseInt(strokeEl.att.dash2) : 6;
+				var length = attrInt(strokeEl, "dash1", 3);
+				var spacing = attrInt(strokeEl, "dash2", 6);
 				strokeStyle.type = DASHED(length, spacing);
 			case "DottedStroke":
-				var dotSpace = strokeEl.has.dotSpace ? Std.parseInt(strokeEl.att.dotSpace) : 3;
+				var dotSpace = attrInt(strokeEl, "dotSpace", 3);
 				strokeStyle.type = DOTTED(dotSpace);
 			case "RaggedStroke":
 				var pattern:XFLRaggedPattern = switch (strokeEl.has.pattern ? strokeEl.att.pattern : "") {
@@ -741,10 +729,10 @@ class XFLParser {
 			}
 		}
 		if (strokeEl.has.weight) {
-			strokeStyle.weight = Std.parseFloat(strokeEl.att.weight);
+			strokeStyle.weight = attrFloat(strokeEl, "weight");
 		}
 		if (strokeEl.has.miterLimit && strokeStyle.joints == MITER) {
-			strokeStyle.miterLimit = Std.parseFloat(strokeEl.att.miterLimit);
+			strokeStyle.miterLimit = attrFloat(strokeEl, "miterLimit");
 		}
 		if (strokeEl.hasNode.VariablePointWidth) {
 			strokeStyle.variablePointWidth = parseVariablePointWidth(strokeEl.node.VariablePointWidth);
@@ -758,9 +746,9 @@ class XFLParser {
 	function parseVariablePointWidth(el:Access):XFLVariablePointWidth {
 		var variablePointWidth = new XFLVariablePointWidth();
 		for (markerEl in el.nodes.WidthMarker) {
-			var left = markerEl.has.left ? Std.parseFloat(markerEl.att.left) : 0.5;
-			var right = markerEl.has.right ? Std.parseFloat(markerEl.att.right) : 0.5;
-			var position = markerEl.has.position ? Std.parseFloat(markerEl.att.position) : 0;
+			var left = attrFloat(markerEl, "left", 0.5);
+			var right = attrFloat(markerEl, "right", 0.5);
+			var position = attrFloat(markerEl, "position");
 			var marker = new XFLVariablePointWidthMarker(position, left, right);
 			variablePointWidth.markers.push(marker);
 		}
@@ -790,7 +778,7 @@ class XFLParser {
 	function parseSolidFill(el:Access):XFLSolidFill {
 		var fill = new XFLSolidFill();
 		fill.color = el.has.color ? el.att.color : "#000000";
-		fill.alpha = el.has.alpha ? Std.parseFloat(el.att.alpha) : 1.0;
+		fill.alpha = attrFloat(el, "alpha", 1.0);
 		return fill;
 	}
 
@@ -823,8 +811,8 @@ class XFLParser {
 
 	function parseGradientEntry(el:Access, colors:Array<String>, alphas:Array<Float>, ratios:Array<Float>) {
 		colors.push(el.has.color ? el.att.color : "#000000");
-		alphas.push(el.has.alpha ? Std.parseFloat(el.att.alpha) : 1.0);
-		ratios.push(el.has.ratio ? Std.parseFloat(el.att.ratio) : 0.0);
+		alphas.push(attrFloat(el, "alpha", 1.0));
+		ratios.push(attrFloat(el, "ratio"));
 	}
 
 	function parseBitmapFill(el:Access):XFLBitmapFill {
@@ -977,13 +965,13 @@ class XFLParser {
 		if (el.hasNode.fills) {
 			shape.fillStyles = [];
 			for (fillStyleEl in el.node.fills.elements) {
-				shape.fillStyles[Std.parseInt(fillStyleEl.att.index) - 1] = parseFillStyle(fillStyleEl);
+				shape.fillStyles[attrInt(fillStyleEl, "index", 1) - 1] = parseFillStyle(fillStyleEl);
 			}
 		}
 		if (el.hasNode.strokes) {
 			shape.strokeStyles = [];
 			for (strokeEl in el.node.strokes.elements) {
-				shape.strokeStyles[Std.parseInt(strokeEl.att.index) - 1] = parseStrokeStyle(strokeEl);
+				shape.strokeStyles[attrInt(strokeEl, "index", 1) - 1] = parseStrokeStyle(strokeEl);
 			}
 		}
 		if (el.hasNode.edges) {
@@ -993,11 +981,17 @@ class XFLParser {
 		return shape;
 	}
 
-	// -------- primitive shape conversion --------
+	// -------- attribute helpers --------
 
 	static inline function attrFloat(el:Access, name:String, defaultValue:Float = 0.0):Float {
 		return el.x.exists(name) ? Std.parseFloat(el.x.get(name)) : defaultValue;
 	}
+
+	static inline function attrInt(el:Access, name:String, defaultValue:Int = 0):Int {
+		return el.x.exists(name) ? Std.parseInt(el.x.get(name)) : defaultValue;
+	}
+
+	// -------- primitive shape conversion --------
 
 	function convertPrimitiveStyles(shape:XFLShape, el:Access):Void {
 		if (el.hasNode.fill && el.node.fill.x.firstElement() != null)
@@ -1084,13 +1078,13 @@ class XFLParser {
 			edge.segments.push(c);
 		}
 		if (el.has.fillStyle0) {
-			edge.fillStyle0 = Std.parseInt(el.att.fillStyle0) - 1;
+			edge.fillStyle0 = attrInt(el, "fillStyle0", 1) - 1;
 		}
 		if (el.has.fillStyle1) {
-			edge.fillStyle1 = Std.parseInt(el.att.fillStyle1) - 1;
+			edge.fillStyle1 = attrInt(el, "fillStyle1", 1) - 1;
 		}
 		if (el.has.strokeStyle) {
-			edge.strokeStyle = Std.parseInt(el.att.strokeStyle) - 1;
+			edge.strokeStyle = attrInt(el, "strokeStyle", 1) - 1;
 		}
 		return edge;
 	}
@@ -1108,8 +1102,8 @@ class XFLParser {
 					symbolInstance.symbolType = BUTTON;
 				case "graphic":
 					symbolInstance.symbolType = GRAPHIC;
-					symbolInstance.firstFrame = el.has.firstFrame ? Std.parseInt(el.att.firstFrame) : 0;
-					symbolInstance.lastFrame = el.has.lastFrame ? Std.parseInt(el.att.lastFrame) : -1;
+					symbolInstance.firstFrame = attrInt(el, "firstFrame");
+					symbolInstance.lastFrame = attrInt(el, "lastFrame", -1);
 					switch el.att.loop {
 						case "loop":
 							symbolInstance.loop = LOOP;
@@ -1211,8 +1205,8 @@ class XFLParser {
 		var textField = new XFLTextField();
 		_parseElementBase(textField, el);
 		textField.selectable = el.has.isSelectable && el.att.isSelectable == "true";
-		textField.width = el.has.width ? Std.parseFloat(el.att.width) : 0.0;
-		textField.height = el.has.height ? Std.parseFloat(el.att.height) : 0.0;
+		textField.width = attrFloat(el, "width");
+		textField.height = attrFloat(el, "height");
 		textField.password = false;
 		textField.multiline = false;
 		textField.wrap = true;
@@ -1221,8 +1215,8 @@ class XFLParser {
 			textField.matrix = new XFLMatrix();
 
 		var m = textField.matrix;
-		var left = el.has.left ? Std.parseFloat(el.att.left) : 0.0;
-		var top = el.has.top ? Std.parseFloat(el.att.top) : 0.0;
+		var left = attrFloat(el, "left");
+		var top = attrFloat(el, "top");
 		m.tx += m.a * left + m.c * top;
 		m.ty += m.b * left + m.d * top;
 
@@ -1271,18 +1265,18 @@ class XFLParser {
 							LEFT;
 					}
 				}
-				textFormat.letterSpacing = textAttrs.has.letterSpacing ? Std.parseFloat(textAttrs.att.letterSpacing) : null;
-				textFormat.indent = textAttrs.has.indent ? Std.parseFloat(textAttrs.att.indent) : 0.0;
-				textFormat.leftMargin = textAttrs.has.leftMargin ? Std.parseFloat(textAttrs.att.leftMargin) : 0.0;
-				textFormat.rightMargin = textAttrs.has.rightMargin ? Std.parseFloat(textAttrs.att.rightMargin) : 0.0;
-				textFormat.lineSpacing = textAttrs.has.lineSpacing ? Std.parseFloat(textAttrs.att.lineSpacing) : 0.0;
-				textFormat.lineHeight = textAttrs.has.lineHeight ? Std.parseFloat(textAttrs.att.lineHeight) : 0.0;
+				textFormat.letterSpacing = textAttrs.has.letterSpacing ? attrFloat(textAttrs, "letterSpacing") : null;
+				textFormat.indent = attrFloat(textAttrs, "indent");
+				textFormat.leftMargin = attrFloat(textAttrs, "leftMargin");
+				textFormat.rightMargin = attrFloat(textAttrs, "rightMargin");
+				textFormat.lineSpacing = attrFloat(textAttrs, "lineSpacing");
+				textFormat.lineHeight = attrFloat(textAttrs, "lineHeight");
 				textFormat.font = textAttrs.has.face ? textAttrs.att.face : "ArialMT";
 				textFormat.color = textAttrs.has.fillColor ? textAttrs.att.fillColor : "#000000";
 				if (textAttrs.has.alpha) {
-					textFormat.alpha = textAttrs.has.alpha ? Std.parseFloat(textAttrs.att.alpha) : 1.0;
+					textFormat.alpha = attrFloat(textAttrs, "alpha", 1.0);
 				}
-				textFormat.size = textAttrs.has.size ? Std.parseFloat(textAttrs.att.size) : 12.0;
+				textFormat.size = attrFloat(textAttrs, "size", 12.0);
 				if (textAttrs.has.autoKern && textAttrs.att.autoKern == "false") {
 					textFormat.kerning = false;
 				}
@@ -1298,12 +1292,12 @@ class XFLParser {
 
 	function parseMatrix(el:Access):XFLMatrix {
 		var matrix = new XFLMatrix();
-		matrix.a = el.has.a ? Std.parseFloat(el.att.a) : 1.0;
-		matrix.b = el.has.b ? Std.parseFloat(el.att.b) : 0.0;
-		matrix.c = el.has.c ? Std.parseFloat(el.att.c) : 0.0;
-		matrix.d = el.has.d ? Std.parseFloat(el.att.d) : 1.0;
-		matrix.tx = el.has.tx ? Std.parseFloat(el.att.tx) : 0.0;
-		matrix.ty = el.has.ty ? Std.parseFloat(el.att.ty) : 0.0;
+		matrix.a = attrFloat(el, "a", 1.0);
+		matrix.b = attrFloat(el, "b");
+		matrix.c = attrFloat(el, "c");
+		matrix.d = attrFloat(el, "d", 1.0);
+		matrix.tx = attrFloat(el, "tx");
+		matrix.ty = attrFloat(el, "ty");
 		return matrix;
 	}
 
@@ -1311,17 +1305,17 @@ class XFLParser {
 		var ct = new XFLColorTransform();
 		if (el.has.tintMultiplier || el.has.tintColor) {
 			var tintColor = el.has.tintColor ? el.att.tintColor : "#000000";
-			var tintMultiplier = el.has.tintMultiplier ? Std.parseFloat(el.att.tintMultiplier) : 1.0;
+			var tintMultiplier = attrFloat(el, "tintMultiplier", 1.0);
 			return XFLColorTransform.fromTint(tintColor, tintMultiplier);
 		}
-		ct.alphaMultiplier = el.has.alphaMultiplier ? Std.parseFloat(el.att.alphaMultiplier) : 1.0;
-		ct.redMultiplier = el.has.redMultiplier ? Std.parseFloat(el.att.redMultiplier) : 1.0;
-		ct.greenMultiplier = el.has.greenMultiplier ? Std.parseFloat(el.att.greenMultiplier) : 1.0;
-		ct.blueMultiplier = el.has.blueMultiplier ? Std.parseFloat(el.att.blueMultiplier) : 1.0;
-		ct.alphaOffset = el.has.alphaOffset ? Std.parseInt(el.att.alphaOffset) : 0;
-		ct.redOffset = el.has.redOffset ? Std.parseInt(el.att.redOffset) : 0;
-		ct.greenOffset = el.has.greenOffset ? Std.parseInt(el.att.greenOffset) : 0;
-		ct.blueOffset = el.has.blueOffset ? Std.parseInt(el.att.blueOffset) : 0;
+		ct.alphaMultiplier = attrFloat(el, "alphaMultiplier", 1.0);
+		ct.redMultiplier = attrFloat(el, "redMultiplier", 1.0);
+		ct.greenMultiplier = attrFloat(el, "greenMultiplier", 1.0);
+		ct.blueMultiplier = attrFloat(el, "blueMultiplier", 1.0);
+		ct.alphaOffset = attrInt(el, "alphaOffset");
+		ct.redOffset = attrInt(el, "redOffset");
+		ct.greenOffset = attrInt(el, "greenOffset");
+		ct.blueOffset = attrInt(el, "blueOffset");
 		return ct;
 	}
 
@@ -1369,8 +1363,8 @@ class XFLParser {
 
 	function parsePoint(el:Access):XFLPoint {
 		var point = new XFLPoint();
-		point.x = el.has.x ? Std.parseFloat(el.att.x) : 0.0;
-		point.y = el.has.y ? Std.parseFloat(el.att.y) : 0.0;
+		point.x = attrFloat(el, "x");
+		point.y = attrFloat(el, "y");
 		return point;
 	}
 
